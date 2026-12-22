@@ -1,0 +1,19 @@
+{
+  "name": "@local/dsh-skydive-controls",
+  "version": "1.2.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "dsh": "^0.3.0-rc.3" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "controller.js", "client.js", "balance_guard.js", "bar.py", "voice.py", "handoff.py", "ai_target.py", "taskbar_apps.py", "taskbar.py", "cursor_overlay.py", "annotations.py", "guard.py", "targets.py", "settings.py", "settings_window.py", "hotkey.py", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation"] }
+  }
+}
