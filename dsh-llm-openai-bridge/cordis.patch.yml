@@ -1,0 +1,12 @@
+- insert:
+    - id: llm-openai-bridge
+      name: '@local/dsh-llm-openai-bridge'
+      config:
+        # Direct OpenAI-compatible models. Only the NAME of an environment variable goes here, never a key.
+        routes:
+          - id: deepseek-api
+            label: DeepSeek 官方接口（DEEPSEEK_API_KEY）
+            baseURL: https://api.deepseek.com
+            model: deepseek-flash
+            apiKeyEnv: DEEPSEEK_API_KEY
+            contextWindow: 1000000
