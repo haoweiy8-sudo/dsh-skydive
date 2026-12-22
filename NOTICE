@@ -1,0 +1,15 @@
+DSH Skydive
+Copyright 2026 The DSH Skydive contributors
+
+This product includes software from MiniSkydive
+(https://github.com/MiG-NJU/MiniSkydive, commit d72e5f66), licensed under the
+Apache License, Version 2.0.
+
+engine-patch/miniskydive-d72e5f66.patch changes these MiniSkydive files:
+  src/skydive_agent/actions/windows_executor.py  background input
+  src/skydive_agent/agent/runtime.py             skip a repeated check of a finished task
+  src/skydive_agent/api/server.py                load the local-origin guard
+
+engine-patch/files adds two files that are not part of MiniSkydive:
+  src/skydive_agent/actions/background_input.py
+  src/skydive_agent/api/local_guard.py

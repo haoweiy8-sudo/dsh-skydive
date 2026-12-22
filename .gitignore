@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+node_modules/
+*.log
+*.tgz
+
+# never commit these
+.env
+.env.*
+token
+requests.jsonl
+status.json
+settings.json
+memory.json
+
+# screenshots and recordings may show private windows
+*.wav
+*.mp4
+test-output/
