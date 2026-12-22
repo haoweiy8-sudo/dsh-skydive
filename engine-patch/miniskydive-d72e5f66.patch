@@ -1,0 +1,101 @@
+--- a/src/skydive_agent/actions/windows_executor.py
++++ b/src/skydive_agent/actions/windows_executor.py
+@@ -601,6 +601,15 @@
+         def _pt(rx: Any, ry: Any) -> tuple[int, int]:
+             return map_windows_coords(rx, ry, frame=frame, primary_bounds=pbounds, coord_space=self.coord_space)
+ 
++        # [MiniSkydive local patch 2026-12-20] Background input: deliver the action to the window
++        # under the target point (PostMessage / UI Automation) without moving the user's cursor,
++        # pressing real keys or changing the foreground window.  SKYDIVE_INPUT_MODE=foreground
++        # restores the stock SendInput path below.
++        from . import background_input as _bg
++
++        if _bg.background_enabled() and _bg.execute(cmd, _pt):
++            return
++
+         if verb == "move":
+             px, py = _pt(cmd.args["x"], cmd.args["y"])
+             self._move_abs(px, py)
+@@ -808,9 +817,15 @@
+                 await asyncio.sleep(ms / 1000.0)
+                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+             if verb == "open_app":
++                from . import background_input as _bg
++
++                _bg.forget_keyboard_target()  # keystrokes should follow the newly opened window
+                 await self._open_app(str(cmd.args.get("text", "")))
+                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+             if verb == "open_url":
++                from . import background_input as _bg
++
++                _bg.forget_keyboard_target()
+                 await self._open_url(str(cmd.args.get("text", "")))
+                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+             await asyncio.to_thread(self._exec_win32_sync, cmd, frame)
+--- a/src/skydive_agent/agent/runtime.py
++++ b/src/skydive_agent/agent/runtime.py
+@@ -964,6 +964,8 @@
+         post_think_frames: list[ScreenFrame] = []
+         final_status = "max_steps"
+         acted_any = (not proactive_watch) and (not early_partial)
++        # Whether the screenshot after the latest GUI action was confirmed to postdate it.
++        last_frame_fresh = True
+ 
+         def _detect_cycle(sigs: list[str]) -> int:
+             """Return cycle length (1, 2, or 3) if recent actions are repeating/oscillating, else 0."""
+@@ -1387,6 +1389,8 @@
+                         "(screen stream lagged behind your last action). Do NOT blindly repeat a toggle action "
+                         "such as pressing space or clicking play/pause; emit `wait 600` and re-check first.\n"
+                     )
++                if had_gui_action and not is_pure_wait:
++                    last_frame_fresh = post_frame_fresh
+                 marker_pt: tuple[int, int] | None = None
+                 if post_frame is not None and had_gui_action and not is_pure_wait:
+                     post_frame, marker_pt = self._annotate_pointer_marker(
+@@ -1472,6 +1476,20 @@
+                     and not had_error
+                     and not fast_escalated
+                     and (fast_emitted_done or (not had_gui_action and had_overlay))
++                ):
++                    needs_reflect = False
++
++                # reflect_mode "verified": `done` emitted in a turn without a new GUI action was already
++                # checked by the fast model on the fresh post-action screenshot, so skip the repeat check.
++                # A blind `action + done` turn, an error, a loop or a stale frame still gets verified.
++                if (
++                    self.cfg.agent.reflect_mode.lower() == "verified"
++                    and fast_emitted_done
++                    and not had_gui_action
++                    and not had_error
++                    and not fast_escalated
++                    and not repeated_same_action
++                    and last_frame_fresh
+                 ):
+                     needs_reflect = False
+ 
+--- a/src/skydive_agent/api/server.py
++++ b/src/skydive_agent/api/server.py
+@@ -21,6 +21,7 @@
+ from typing import Any
+ 
+ from starlette.applications import Starlette
++from starlette.middleware import Middleware
+ from starlette.requests import Request
+ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+ from starlette.routing import Route, WebSocketRoute
+@@ -32,6 +33,7 @@
+ from ..config import AppConfig, sanitize_ascii_field
+ from ..context.history_store import HistoryStore
+ from .console_ui import CONSOLE_HTML
++from .local_guard import LocalOriginGuard  # [local patch 2026-12-20] CSRF / DNS-rebinding guard
+ from .skydive_session import SkydiveAppSession
+ 
+ _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+@@ -579,6 +581,7 @@
+             WebSocketRoute("/v1/session", skydive_session_ws),
+         ],
+         lifespan=lifespan,
++        middleware=[Middleware(LocalOriginGuard)],
+     )
+     app.state.runtime = rt
+     app.state.sessions = sessions
