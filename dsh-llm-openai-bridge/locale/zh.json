@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenAI 兼容模型桥（本地）",
+    "description": "把 DSH 已登录的一个模型线路（默认 deepseek-account / deepseek-flash）以 OpenAI Chat Completions 接口提供在 127.0.0.1:8791，供 MiniSkydive 等本地代理调用。必须携带桥自己的随机令牌，拒绝浏览器来源请求。"
+  }
+}

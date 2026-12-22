@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenAI-compatible LLM bridge (local)",
+    "description": "Serves one DSH model route (default deepseek-account / deepseek-flash) as a loopback OpenAI Chat Completions endpoint on 127.0.0.1:8791 for local agents such as MiniSkydive. Requires the bridge's own bearer token; browser origins are refused."
+  }
+}
