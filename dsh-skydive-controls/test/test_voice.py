@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import asyncio
 import io
 import sys
@@ -219,7 +220,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_until(lambda: not self.session.shot.selecting)
         self.assertFalse(self.session.shot.active)
         with patch.object(voice,'SELECT_DELAY',0):
-            self.session.shot._clock = Mock(side_effect=lambda: time.monotonic()+ (4 if self.session.shot.selecting else 0))
+            self.session.shot._clock = Mock(side_effect=lambda: time.monotonic()
+                                            + (4 if self.session.shot.selecting else 0))
             self.session.select_once()
             await self.wait_until(lambda: self.session.shot.active)
             self.session.adapter.snapshot = lambda: None
@@ -450,7 +452,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.worker.result(), 'bridge')
         self.assertTrue(self.stream.closed)
         self.assertEqual(self.states[-1], ('stopping', None))
-        self.assertTrue(all(c.args == ('http://127.0.0.1:8791/health',) and not c.kwargs for c in self.health.await_args_list))
+        self.assertTrue(all(c.args == ('http://127.0.0.1:8791/health',) and not c.kwargs
+                            for c in self.health.await_args_list))
         self.submit.assert_not_called()
 
     async def test_pause_during_device_init_never_starts_or_retries(self):
@@ -576,7 +579,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return {'status': 'completed'}
         self.submit.side_effect = slow_submit
-        with patch.object(voice, 'capture', side_effect=lambda cfg, seq: ScreenFrame(b'preview', 1280, 720, seq=seq, ts=time.time())) as capture:
+        with patch.object(voice, 'capture',
+                          side_effect=lambda cfg, seq: ScreenFrame(b'preview', 1280, 720, seq=seq,
+                ts=time.time())) as capture:
             await self.start_session()
             async with asyncio.timeout(1):
                 while self.session.shared_frame is None:
@@ -585,7 +590,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.submitted.wait(), 1)
             during = capture.call_count
             await asyncio.sleep(0.9)
-            self.assertEqual(capture.call_count, during, 'working task must take fresh frames only through its own steps')
+            self.assertEqual(capture.call_count, during,
+                             'working task must take fresh frames only through its own steps')
             release.set()
             async with asyncio.timeout(1):
                 while self.states[-1] != ('listening', None):
@@ -637,7 +643,8 @@ class WarmTests(unittest.IsolatedAsyncioTestCase):
         load = AsyncMock(side_effect=[voice.Unavailable('model'), engine])
         session = voice.VoiceSession(lambda *_: None)
         with patch.object(voice, 'WARM', voice.Warm()), patch.object(voice, 'load', load), \
-             patch.object(voice, 'check_bridge', AsyncMock()), patch.object(voice, 'desktop_available', return_value=True):
+             patch.object(voice, 'check_bridge', AsyncMock()), patch.object(voice, 'desktop_available',
+                return_value=True):
             with self.assertRaises(voice.Unavailable):
                 await voice.prepare(session, None)
             for interval in range(1, 3):
@@ -694,7 +701,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice, 'capture', return_value=frame) as capture, \
              patch.object(voice, 'desktop_available', return_value=True), \
              patch('pathlib.Path.write_bytes', side_effect=AssertionError('unexpected screenshot file')), \
-             patch('skydive_agent.context.history_store.HistoryStore.__init__', side_effect=AssertionError('disk history')):
+             patch('skydive_agent.context.history_store.HistoryStore.__init__',
+                   side_effect=AssertionError('disk history')):
             engine = voice.make_engine(cfg, Mock(), llm=Model())
             self.assertIn('at most 8 action lines', engine.memory.system_prompt)
             self.assertIsNone(engine.latest_frame)

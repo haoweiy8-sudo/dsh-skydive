@@ -18,13 +18,16 @@ def app(name, ident, x=100):
 
 class NameTests(unittest.TestCase):
     def test_the_state_of_an_app_is_not_part_of_its_name(self):
-        for full, name in (('微信 - 1 个运行窗口 已固定', '微信'), ('Microsoft Store 已固定', 'Microsoft Store'), ('Skydive - 1 个运行窗口', 'Skydive'),
-                           ('Outlook pinned', 'Outlook'), ('Edge - 2 running windows pinned', 'Edge'), ('電卓 - 1 実行中のウィンドウ', '電卓'),
+        for full, name in (('微信 - 1 个运行窗口 已固定', '微信'), ('Microsoft Store 已固定', 'Microsoft Store'),
+                           ('Skydive - 1 个运行窗口', 'Skydive'),
+                           ('Outlook pinned', 'Outlook'), ('Edge - 2 running windows pinned', 'Edge'),
+                           ('電卓 - 1 実行中のウィンドウ', '電卓'),
                            ('Visual Studio Code - Insiders', 'Visual Studio Code - Insiders')):
             self.assertEqual(app_name(full), name)
 
     def test_usual_names_reach_the_button_and_other_apps_do_not(self):
-        for label, name in (('微信', '微信'), ('WeChat', '微信'), ('微信 - 1 个运行窗口 已固定', '微信'), ('Edge', 'Microsoft Edge'), ('浏览器', 'Microsoft Edge'),
+        for label, name in (('微信', '微信'), ('WeChat', '微信'), ('微信 - 1 个运行窗口 已固定', '微信'), ('Edge', 'Microsoft Edge'),
+                            ('浏览器', 'Microsoft Edge'),
                             ('File Explorer', '文件资源管理器'), ('DSH Next', 'DSH NEXT')):
             self.assertTrue(called(label, name), (label, name))
         for label, name in (('微信', '微信输入法'), ('Edge', 'Gemini'), ('', '微信'), ('Claude', 'ChatGPT')):
@@ -41,16 +44,22 @@ class NameTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    windows = [(1, 'MSEdge', '', r'C:\\Edge\\msedge.exe', 'Chrome_WidgetWin_1'), (2, '', 'Claude_x!Claude', r'C:\\a\\claude.exe', 'Chrome_WidgetWin_1'),
-               (3, '', '', r'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe', 'Qt'), (4, '', '', r'C:\\Windows\\explorer.exe', 'CabinetWClass'),
-               (5, '', '', r'C:\\DSH\\DSH NEXT.exe', 'Chrome_WidgetWin_1'), (6, 'MSEdge', '', r'C:\\Edge\\msedge.exe', 'Chrome_WidgetWin_1'),
-               (7, 'Some.PWA', '', r'C:\\DSH\\DSH NEXT.exe', 'Chrome_WidgetWin_1'), (8, '', '', r'C:\\Windows\\explorer.exe', 'Progman')]
+    windows = [(1, 'MSEdge', '', r'C:\\Edge\\msedge.exe', 'Chrome_WidgetWin_1'),
+               (2, '', 'Claude_x!Claude', r'C:\\a\\claude.exe', 'Chrome_WidgetWin_1'),
+               (3, '', '', r'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe', 'Qt'),
+               (4, '', '', r'C:\\Windows\\explorer.exe', 'CabinetWClass'),
+               (5, '', '', r'C:\\DSH\\DSH NEXT.exe', 'Chrome_WidgetWin_1'),
+               (6, 'MSEdge', '', r'C:\\Edge\\msedge.exe', 'Chrome_WidgetWin_1'),
+               (7, 'Some.PWA', '', r'C:\\DSH\\DSH NEXT.exe', 'Chrome_WidgetWin_1'),
+               (8, '', '', r'C:\\Windows\\explorer.exe', 'Progman')]
     windows = [(*w[:3], w[3].replace('\\\\', '\\'), w[4]) for w in windows]
 
     def test_each_kind_of_button_finds_its_own_windows_only(self):
         folder = lambda guid: r'C:\Program Files'
-        for ident, name, expected in (('MSEdge', 'Microsoft Edge', [1, 6]), ('Claude_x!Claude', 'Claude', [2]), (WECHAT, '微信', [3]),
-                                      ('Microsoft.Windows.Explorer', '文件资源管理器', [4]), ('electron.app.DSH NEXT', 'DSH NEXT', [5]), (STORE, 'Microsoft Store', [])):
+        for ident, name, expected in (('MSEdge', 'Microsoft Edge', [1, 6]), ('Claude_x!Claude', 'Claude', [2]),
+                                      (WECHAT, '微信', [3]),
+                                      ('Microsoft.Windows.Explorer', '文件资源管理器', [4]),
+                                      ('electron.app.DSH NEXT', 'DSH NEXT', [5]), (STORE, 'Microsoft Store', [])):
             self.assertEqual(choose(self.windows, ident, name, folder=folder), expected, ident)
 
 
@@ -117,15 +126,18 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.leave('Windows.UI.Core.CoreWindow', r'C:\a\SearchHost.exe'), ([True], True))
 
     def test_a_panel_that_stays_open_is_reported(self):
-        self.assertEqual(self.leave('Windows.UI.Core.CoreWindow', r'C:\a\SearchHost.exe', closes_after=2), ([True] * 2, True))
-        self.assertEqual(self.leave('Windows.UI.Core.CoreWindow', r'C:\a\SearchHost.exe', closes_after=99), ([True] * 4, False))
+        self.assertEqual(self.leave('Windows.UI.Core.CoreWindow', r'C:\a\SearchHost.exe', closes_after=2),
+                         ([True] * 2, True))
+        self.assertEqual(self.leave('Windows.UI.Core.CoreWindow', r'C:\a\SearchHost.exe', closes_after=99),
+                         ([True] * 4, False))
 
 
 class OwnKeyTests(unittest.TestCase):
     def test_a_key_of_this_program_is_not_the_user(self):
         from guard import Activity
         seen = iter([(1, 5, 5), (2, 5, 5), (3, 5, 5)])
-        activity = Activity(probe=lambda: next(seen), own_foreground=lambda: False, same_window=lambda: True, clock=lambda: 1.0)
+        activity = Activity(probe=lambda: next(seen), own_foreground=lambda: False, same_window=lambda: True,
+                            clock=lambda: 1.0)
         with patch.object(Activity, 'own_stamp', 2):
             self.assertFalse(activity.poll())
             self.assertFalse(activity.poll())  # its own key

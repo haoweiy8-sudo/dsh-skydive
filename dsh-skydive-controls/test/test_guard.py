@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 from pathlib import Path
 import subprocess
 import sys

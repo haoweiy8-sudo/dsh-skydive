@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>Skydive 本机测试页</title>
+<style>
+ html,body{margin:0;height:100%;background:#f4f6fb;font:17px "Microsoft YaHei UI",sans-serif;overflow:hidden}
+ section{display:none;position:absolute;inset:0;padding:18px;box-sizing:border-box;overflow-y:auto} section.on{display:block}
+ h1{font-size:22px;margin:0 0 10px} label{display:block;margin:12px 0}
+ input[type=text],textarea,select{font:inherit;width:460px;padding:7px;box-sizing:border-box;display:block}
+ button{font:inherit;padding:8px 18px;margin:5px 8px 5px 0;border:1px solid #456;border-radius:6px;background:#fff}
+ .dialog{display:none;position:fixed;left:270px;top:170px;width:420px;padding:22px;background:#fff;border:2px solid #345;box-shadow:0 0 0 2000px #0005}
+ .dialog.on{display:block} .err{color:#b00}
+</style></head><body>
+<section id="blank"><h1>准备中</h1></section>
+<section id="form"><h1>客户资料（模拟）</h1><p class="err" id="err"></p>
+ <label>客户姓名<input type="text" id="f_name" aria-label="客户姓名"></label>
+ <label>电话<input type="text" id="f_phone" aria-label="电话"></label>
+ <label>邮箱<input type="text" id="f_mail" aria-label="邮箱"></label>
+ <label>公司<input type="text" id="f_org" aria-label="公司"></label>
+ <label>部门<select id="f_dept" aria-label="部门"><option>请选择</option><option>销售部</option><option>技术部</option><option>财务部</option></select></label>
+ <label><input type="checkbox" id="f_urgent"> 加急处理</label>
+ <label>城市<input type="text" id="f_city" aria-label="城市"></label>
+ <label>邮编<input type="text" id="f_zip" aria-label="邮编"></label>
+ <label>开票抬头<input type="text" id="f_title" aria-label="开票抬头"></label>
+ <label>税号<input type="text" id="f_tax" aria-label="税号"></label>
+ <label>备注<textarea id="f_memo" aria-label="备注" rows="3"></textarea></label>
+ <p><button id="save">保存草稿</button><button id="submitForm">提交</button></p><p id="saved"></p>
+</section>
+<section id="orders"><h1>订单（模拟）</h1><p><button data-tab="1">订单一</button><button data-tab="2">订单二</button><button data-tab="3">订单三</button><button data-tab="4">汇总</button></p>
+ <div id="order"></div><div id="sum" style="display:none"><label>总金额<input type="text" id="total" aria-label="总金额"></label><button id="saveTotal">保存汇总</button><p id="totalSaved"></p></div></section>
+<section id="queue"><h1>待处理（模拟）</h1><p>剩余 <b id="left">0</b></p><div id="jobs"></div>
+ <div class="dialog" id="expire" role="dialog" aria-label="提醒"><p>会话即将过期，是否继续工作？</p><button id="keep">继续工作</button><button id="leave">退出</button></div></section>
+<section id="report"><h1>报表（模拟）</h1><button id="make">生成报表</button><p id="state">还没有开始</p><button id="open" style="display:none">查看结果</button></section>
+<section id="wizard"><h1>资料核对（模拟）</h1><p>第 <b id="pageNo">1</b> / <span id="pages"></span> 页</p><p id="item"></p><button id="nextPage">下一页</button>
+ <label id="answerBox" style="display:none">核对码<input type="text" id="answer" aria-label="核对码"></label><button id="finish" style="display:none">完成核对</button></section>
+<script>
+ const $=id=>document.getElementById(id); let run=-1,view='blank',line=Promise.resolve(),timers=[];
+ const post=(kind,value)=>{const body=JSON.stringify({run,kind,value});line=line.then(()=>fetch('/event',{method:'POST',body})).catch(()=>{})};
+ const later=(f,ms)=>timers.push(setTimeout(f,ms));
+ const F=['name','phone','mail','org','city','zip','title','tax','memo'];
+ const values=()=>({...Object.fromEntries(F.map(k=>[k,$('f_'+k).value])),dept:$('f_dept').value,urgent:$('f_urgent').checked});
+ for(const k of [...F,'dept','urgent'])$('f_'+k).addEventListener('input',()=>post('form',values()));
+ const send=kind=>{ if(!/^\d{8}$/.test($('f_tax').value)){ $('err').textContent='税号必须是 8 位数字'; $('form').scrollTop=0; post('rejected'); return }
+   $('err').textContent=''; $('saved').textContent=kind==='saved'?'草稿已保存':'已提交'; post(kind,values()) };
+ $('save').onclick=()=>send('saved'); $('submitForm').onclick=()=>send('submitted');
+ const O={1:['A-1027',12,35],2:['B-3391',7,128],3:['C-8840',23,46]};
+ for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{const t=b.dataset.tab;post('tab',t);$('order').innerHTML='';$('sum').style.display=t==='4'?'':'none';
+   if(O[t]){$('order').textContent='读取中…';later(()=>{$('order').innerHTML=`<p>编号 ${O[t][0]}</p><p>数量 ${O[t][1]}</p><p>单价 ${O[t][2]}</p>`},300)}};
+ $('total').oninput=()=>post('total',$('total').value); $('saveTotal').onclick=()=>{$('totalSaved').textContent='汇总已保存';post('totalSaved',$('total').value)};
+ let jobs=[],asked=false; function draw(){ $('left').textContent=jobs.length; $('jobs').replaceChildren(...jobs.map(n=>{const p=document.createElement('p'),b=document.createElement('button');b.textContent='完成 任务'+n;
+   b.onclick=()=>{ if($('expire').classList.contains('on'))return post('blocked',n); post('job',n); later(()=>{jobs=jobs.filter(x=>x!==n);draw(); if(jobs.length===7&&!asked){asked=true;$('expire').classList.add('on')} },60)};p.append(b);return p}))}
+ $('keep').onclick=()=>{$('expire').classList.remove('on');post('keep')}; $('leave').onclick=()=>post('left');
+ $('make').onclick=()=>{post('make');$('state').textContent='正在生成…';later(()=>{$('state').textContent='报表已生成';$('open').style.display=''},9000)}; $('open').onclick=()=>post('opened');
+ let page=1,PAGES=45,code=''; function wiz(){ $('pageNo').textContent=page;$('pages').textContent=PAGES;$('item').textContent=page===3?'核对码是 '+code+'，最后一页要填':'第 '+page+' 项资料：内容正常';
+   const end=page===PAGES;$('nextPage').style.display=end?'none':'';$('answerBox').style.display=$('finish').style.display=end?'':'none'}
+ $('nextPage').onclick=()=>{page++;post('page',page);wiz()}; $('answer').oninput=()=>post('answer',$('answer').value); $('finish').onclick=()=>post('finished',$('answer').value);
+ function show(next){ run=next.run;view=next.view;timers.forEach(clearTimeout);timers=[];
+   for(const s of document.querySelectorAll('section'))s.classList.toggle('on',s.id===view);
+   for(const k of F)$('f_'+k).value='';$('f_name').value='旧客户';$('f_dept').selectedIndex=0;$('f_urgent').checked=false;$('err').textContent=$('saved').textContent='';$('form').scrollTop=0;
+   $('order').innerHTML='';$('sum').style.display='none';$('total').value='';$('totalSaved').textContent='';
+   jobs=[1,2,3,4,5,6,7,8,9,10];asked=false;$('expire').classList.remove('on');draw();$('state').textContent='还没有开始';$('open').style.display='none';
+   page=1;code='K'+(4000+run*37);$('answer').value='';wiz(); document.activeElement.blur();
+   post('ready',{spots:{},ratio:devicePixelRatio,code}) }
+ setInterval(async()=>{try{const n=await(await fetch('/run')).json();if(n.run!==run)show(n)}catch{}},120);
+</script></body></html>

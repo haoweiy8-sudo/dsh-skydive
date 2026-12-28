@@ -1,4 +1,5 @@
 """Typed input, steering, approvals, live microphone switching and the real runtime with a fake model."""
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import asyncio
 import io
 import tempfile
@@ -39,7 +40,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.003)
 
 
-class SessionTests(Base):
+class SessionBase(Base):
+    """A session with a fake engine and microphone."""
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.states, self.notices = [], []
@@ -92,6 +95,8 @@ class SessionTests(Base):
         self.engine.vad.feed.return_value = [VADEvent(k, b'\0' * 1024, 32) for k in ('speech_start', 'speech_end')]
         self.mic.call_args.args[0](b'\0' * 1280)
 
+
+class SessionTests(SessionBase):
     async def test_typed_task_runs_without_the_microphone_and_then_ends(self):
         self.open(mic=False, first='把窗口整理一下')
         await self.until(lambda: self.goals)
@@ -416,7 +421,8 @@ class RuntimeTests(Base):
         chosen = Settings(model='my-vision', modelSpeed='standard', actionSpeed='deliberate', instructions='回答要简短')
         voice.apply_settings(self.engine, chosen, '- 报告在 D 盘')
         cfg = self.engine.cfg
-        self.assertEqual((cfg.llm.model, cfg.agent.reflect_mode, cfg.agent.post_action_settle_ms), ('my-vision', 'smart', 500))
+        self.assertEqual((cfg.llm.model, cfg.agent.reflect_mode, cfg.agent.post_action_settle_ms),
+                         ('my-vision', 'smart', 500))
         prompt = self.engine.memory.system_prompt
         for part in ('at most 8 action lines', '回答要简短', '报告在 D 盘', '"verb":"confirm"'):
             self.assertIn(part, prompt)

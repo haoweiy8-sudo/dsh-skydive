@@ -181,12 +181,14 @@ def element(role=50004, name='Message ChatGPT', rid=(1,3), **kwargs):
 class NativeBoundary(unittest.TestCase):
     def test_browser_url_and_app_identity_must_match(self):
         for host, path, name in [('chatgpt.com','/c/abc-123','chatgpt'),('claude.ai','/chat/abcdef','claude'),
-                                 ('gemini.google.com','/app/ab23','gemini'),('chat.deepseek.com','/a/chat/s/1-2','deepseek'),
+                                 ('gemini.google.com','/app/ab23','gemini'),
+                                 ('chat.deepseek.com','/a/chat/s/1-2','deepseek'),
                                  ('copilot.microsoft.com','/chats/abc','copilot')]:
             self.assertEqual(identify('msedge.exe','https://'+host+path), (name,True))
         for url in ['https://chatgpt.com.evil.test/c/1', 'https://chatgpt.com@evil.test/c/1',
                     'https://chatgpt.com/login', 'https://chatgpt.com/settings', 'http://claude.ai/chat/x',
-                    'https://chatgpt.com:9090/c/1', 'https://chatgpt.com/c/abc#settings', 'file:///chatgpt.com/c/abc','']:
+                    'https://chatgpt.com:9090/c/1', 'https://chatgpt.com/c/abc#settings', 'file:///chatgpt.com/c/abc',
+                    '']:
             self.assertIsNone(identify('chrome.exe',url))
         self.assertIsNone(identify('powershell.exe',CHAT.page))
         self.assertIsNone(identify('claude.exe',CHAT.page))
@@ -196,7 +198,8 @@ class NativeBoundary(unittest.TestCase):
     def test_address_password_dialog_and_search_never_become_editor(self):
         self.assertTrue(editor_ok(element(), 'chatgpt'))
         for overrides in [dict(name='Address and search bar'),dict(name='Search chats'),dict(name='Password'),
-                          dict(CurrentIsPassword=True),dict(CurrentIsOffscreen=True),dict(CurrentHasKeyboardFocus=False),
+                          dict(CurrentIsPassword=True),dict(CurrentIsOffscreen=True),
+                          dict(CurrentHasKeyboardFocus=False),
                           dict(name='Terminal'),dict(name='Allow access'),dict(role=50000),dict(name='Message Claude')]:
             self.assertFalse(editor_ok(element(**overrides),'chatgpt'))
         self.assertFalse(chat_button(element(50000,'Approve and send')))
@@ -237,7 +240,8 @@ class NativeBoundary(unittest.TestCase):
         self.assertFalse(any(i.type==win.INPUT_MOUSE and i.u.mi.dwFlags & win.MOUSEEVENTF_LEFTDOWN for i in sent))
 
     def test_synthetic_uia_readback_and_invoke(self):
-        editor = element(); doc = element(50030,'chat',(1,4)); frame = element(50032,'browser',(1,5),CurrentNativeWindowHandle=10)
+        editor = element(); doc = element(50030,'chat',(1,4)); frame = element(50032,'browser',(1,5),
+                CurrentNativeWindowHandle=10)
         group = element(50026,'compose',(1,6)); button = element(50000,'Send message',(1,7))
         val = NS(CurrentValue='',CurrentIsReadOnly=False); val.SetValue = lambda s: setattr(val,'CurrentValue',s)
         invoked = []

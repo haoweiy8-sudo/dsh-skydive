@@ -1,4 +1,5 @@
 """Typed input, microphone switching and the shortcut helper, without a window."""
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import io
 from queue import SimpleQueue
 from types import SimpleNamespace

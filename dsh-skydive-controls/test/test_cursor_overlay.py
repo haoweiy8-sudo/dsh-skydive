@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import asyncio
 import io
 import unittest
@@ -149,7 +150,8 @@ class CursorModelTests(unittest.TestCase):
         self.assertEqual(_mix(RING_BRIGHT, RING_DIM, 0), RING_BRIGHT)
         self.assertEqual(_mix(RING_BRIGHT, RING_DIM, 1), RING_DIM)
         self.assertEqual(NullCursor().suspend(), True)
-        for method, args in (('begin', ()), ('end', ()), ('move_to', (1, 2)), ('hit', (1, 2)), ('follow', ([(0, 0), (1, 1)],))):
+        for method, args in (('begin', ()), ('end', ()), ('move_to', (1, 2)), ('hit', (1, 2)),
+                             ('follow', ([(0, 0), (1, 1)],))):
             self.assertIsNone(getattr(NullCursor(), method)(*args))
 
 
@@ -268,7 +270,8 @@ class CursorSessionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(WindowsExecutor, '_send_inputs') as foreground:
             for verb, args, expected_call in expected:
                 cursor.calls.clear()
-                result = await actions.execute(ActionCommand(verb, args, f'{verb} {args.get("x")} {args.get("y")} "确定"'), None)
+                result = await actions.execute(ActionCommand(verb, args,
+                                                             f'{verb} {args.get("x")} {args.get("y")} "确定"'), None)
                 self.assertTrue(result.ok, result.error)
                 self.assertEqual(cursor.calls, [expected_call])
 
@@ -290,7 +293,8 @@ class CursorSessionTests(unittest.IsolatedAsyncioTestCase):
             session.halted = False
             session.allowed.add(('drag', 1))  # the user agreed to drawing in this window
             actions.screen.everywhere, actions.screen.items = '', [Control('远处', '', 50000, 900, 900)]
-            result = await actions.execute(ActionCommand('circle', {'cx': 100, 'cy': 100, 'r': 20, 'segments': 16}, 'circle'), None)
+            result = await actions.execute(ActionCommand('circle', {'cx': 100, 'cy': 100, 'r': 20, 'segments': 16},
+                                                         'circle'), None)
             self.assertTrue(result.ok)
             tag, points, lead, interval = cursor.calls[0]
             self.assertEqual(tag, 'follow')

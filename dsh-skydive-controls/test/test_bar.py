@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import io
 import sys
 import unittest

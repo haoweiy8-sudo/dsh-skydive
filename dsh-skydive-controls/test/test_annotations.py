@@ -1,6 +1,7 @@
 """Annotation rules, plus an opt-in real desktop check (SKYDIVE_GUI_TEST=1)."""
 import os
 import sys
+import threading
 import time
 import unittest
 
@@ -129,7 +130,10 @@ class NoteOverlayGuiTests(unittest.TestCase):
             self.assertEqual(self.pixels(key), 0)
         hidden = NoteOverlay(self.root)
         self.draw(hidden)
+        hidden.doing('点击「保存」')
         self.pump(hidden, 0.5)
+        self.assertTrue(hidden.bubble.sprite.shown)
+        self.assertIn('reply', hidden._painted)
         self.assertTrue(hidden.excluded)
         self.assertTrue(all(entry['shown'] for entry in hidden._windows.values()))
         self.assertEqual(self.pixels(key), 0, 'the drawing leaked into a screenshot')
@@ -137,6 +141,77 @@ class NoteOverlayGuiTests(unittest.TestCase):
         hidden.clear()
         self.pump(hidden, 0.2)
         self.assertFalse(any(entry['shown'] for entry in hidden._windows.values()))
+        self.assertEqual(hidden.bubble.want[0], '点击「保存」', 'the running step comes back')
+        hidden.doing('')
+        self.pump(hidden, 0.5)
+        self.assertFalse(hidden.bubble.sprite.shown)
+
+
+@unittest.skipUnless(GUI_ENABLED, 'set SKYDIVE_GUI_TEST=1 for the real-desktop check')
+class VeilTests(unittest.TestCase):
+    def test_a_button_under_the_bar_is_found_instead_of_the_bar(self):
+        """A message box of another program, with a window of ours right over its button. Nothing is pressed."""
+        import ctypes
+        import subprocess
+        import tkinter as tk
+        from ctypes import wintypes
+        import guard
+        import targets
+        from annotations import toplevel_handle
+        from layered import Veil
+        user = ctypes.windll.user32
+        user.FindWindowW.restype = wintypes.HWND
+        user.FindWindowExW.restype = wintypes.HWND
+        user.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+        user.GetWindowRect.argtypes = (wintypes.HWND, ctypes.c_void_p)
+        other = subprocess.Popen([sys.executable, '-c',
+                                  "import ctypes; ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4));"
+                                  "ctypes.windll.user32.MessageBoxW(0, 'Veil', 'SkydiveVeilTest', 0x40000)"])
+
+        def desktop_is_back():
+            """Windows has no window in front for a moment after the box is gone, which upsets the next test."""
+            until = time.monotonic() + 3
+            while not user.GetForegroundWindow() and time.monotonic() < until:
+                time.sleep(.05)
+        self.addCleanup(desktop_is_back)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        until, box = time.monotonic() + 8, None
+        while not box and time.monotonic() < until:
+            time.sleep(.1)
+            box = user.FindWindowW(None, 'SkydiveVeilTest')
+        time.sleep(.3)
+        spot = wintypes.RECT()
+        user.GetWindowRect(user.FindWindowExW(box, None, 'Button', None), ctypes.byref(spot))
+        x, y = (spot.left + spot.right) // 2, (spot.top + spot.bottom) // 2
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.overrideredirect(True)
+        root.attributes('-topmost', True)
+        root.attributes('-alpha', .996)
+        root.geometry(f'300x60+{x - 150}+{y - 30}')
+        root.update()
+        screen = targets.Screen()
+        found = []
+
+        def look():
+            found.append(screen.at(x, y).name)
+        def ask():
+            thread = threading.Thread(target=look)  # as in a task: not on the thread of the window
+            thread.start()
+            while thread.is_alive():
+                root.update()
+                time.sleep(.005)
+        ask()
+        hwnd = toplevel_handle(root)
+        self.addCleanup(setattr, guard, 'aside', guard.aside)
+        guard.aside = Veil(hwnd)
+        ask()
+        self.assertEqual(found[0], '', 'the bar did not cover the button, so this test proves nothing')
+        # its name depends on the language of Windows
+        self.assertTrue(found[1], 'the button under the bar was not found')
+        user.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        self.assertFalse(user.GetWindowLongW(hwnd, -20) & 0x20, 'the bar no longer takes clicks')
 
 
 if __name__ == '__main__':

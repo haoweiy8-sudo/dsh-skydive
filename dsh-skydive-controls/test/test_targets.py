@@ -1,11 +1,13 @@
 """Names of controls, relocating a click and choosing how typed text is delivered."""
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import unittest
 from types import SimpleNamespace
 
 from guard import risk_of
 from screens import BUTTON, FakeScreen, keypad
 from skydive_agent.actions.parser import parse_action_line
-from targets import (EDIT, Control, TargetError, aim, click_label, model_point, on_screen_keys, plan_press, plan_typing, same,
+from targets import (EDIT, Control, TargetError, aim, click_label, model_point, on_screen_keys, plan_press, plan_typing,
+                     same,
                      similar, typed)
 import voice
 
@@ -31,8 +33,10 @@ class NameTests(unittest.TestCase):
             self.assertTrue(similar(label, button(name)), (label, name))
 
     def test_labels_are_read_from_real_command_lines(self):
-        for line, label in (('click 1 2 "发送"', '发送'), ('click 1 2 “Save As”', 'Save As'), ('click 1 2 right "图片 1"', '图片 1'),
-                            ('click 1 2 left', ''), ('click 1 2', ''), ('double_click 1 2 "Report.docx"', 'Report.docx'),
+        for line, label in (('click 1 2 "发送"', '发送'), ('click 1 2 “Save As”', 'Save As'),
+                            ('click 1 2 right "图片 1"', '图片 1'),
+                            ('click 1 2 left', ''), ('click 1 2', ''),
+                            ('double_click 1 2 "Report.docx"', 'Report.docx'),
                             ('{"verb":"click","x":1,"y":2,"label":"×"}', '×'), ('click 1 2 "+"', '+')):
             self.assertEqual(click_label(parse_action_line(line)), label, line)
 
@@ -83,7 +87,8 @@ class TypingTests(unittest.TestCase):
         def spell(text):
             return [item.ident.replace('Button', '') for item in on_screen_keys(text, keypad())]
         self.assertEqual(spell('12 + 7 ='), ['num1', 'num2', 'plus', 'num7', 'equal'])
-        self.assertEqual(spell('1,250×3.5\n'), ['num1', 'num2', 'num5', 'num0', 'multiply', 'num3', 'decimalSeparator', 'num5', 'equal'])
+        self.assertEqual(spell('1,250×3.5\n'),
+                         ['num1', 'num2', 'num5', 'num0', 'multiply', 'num3', 'decimalSeparator', 'num5', 'equal'])
         self.assertEqual(spell('7=\n'), ['num7', 'equal'])
 
     def test_text_without_matching_keys_is_refused_before_anything_is_pressed(self):
@@ -125,6 +130,8 @@ class Scene:
     def searching(self): return self.search
     def in_field(self): return self.field
     def in_menu(self): return self.menu
+    entry = ''  # the highlighted entry of the open menu
+    def menu_entry(self): return self.entry
     def pressed_by_enter(self): return list(self.enter)
     def risky(self): return list(self.buttons)
 
@@ -132,7 +139,8 @@ class Scene:
 class EnterTests(unittest.TestCase):
     def test_enter_and_space_on_a_risky_button_ask_first(self):
         def risk(verb, **args):
-            return risk_of(SimpleNamespace(verb=verb, args=args), None, window=lambda: ('确认', '#32770'), scene=lambda: Scene(enter=['删除']))
+            return risk_of(SimpleNamespace(verb=verb, args=args), None, window=lambda: ('确认', '#32770'),
+                           scene=lambda: Scene(enter=['删除']))
         for verb, args in (('press', {'keys': ['enter']}), ('press', {'keys': ['space']}), ('type', {'text': 'x\n'})):
             self.assertEqual(risk(verb, **args)[0], 'delete', (verb, args))
         self.assertIsNone(risk('type', text='x'))
@@ -142,7 +150,8 @@ class PromptTests(unittest.TestCase):
     def test_the_model_is_told_to_type_first_and_to_name_targets(self):
         from skydive_agent.agent.prompts import SHARED_SYSTEM_PROMPT
         prompt = voice.windows_prompt(SHARED_SYSTEM_PROMPT) + voice.WINDOWS_RULES
-        for part in ('click X Y "visible label"', 'type "text" into "window title"', 'Prefer the keyboard', 'at most 8 action lines'):
+        for part in ('click X Y "visible label"', 'type "text" into "window title"', 'Prefer the keyboard',
+                     'at most 8 action lines'):
             self.assertIn(part, prompt)
         for leaked in ('calculator', '12+7', '电卓', '電卓', '=19'):  # general rules, nothing about one task
             self.assertNotIn(leaked, voice.BATCH_RULE + voice.WINDOWS_RULES)

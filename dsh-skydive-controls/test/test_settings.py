@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: keeps the tests out of the real memory)
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,34 @@ class MemoryTests(unittest.TestCase):
             self.assertTrue(FORGET.match(phrase), phrase)
         for phrase in ('忘掉刚才那句', '清空回收站', '重置路由器'):
             self.assertFalse(FORGET.match(phrase), phrase)
+
+
+class PlaceTests(unittest.TestCase):
+    def test_the_bar_remembers_its_place_and_ignores_nonsense(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import settings
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, DSH_SKYDIVE_HOME=home):
+            self.assertEqual(settings.load_place(), {'intro': False})
+            settings.save_place(middle=700, top=12)
+            settings.save_place(intro=True)
+            self.assertEqual(settings.load_place(), {'middle': 700, 'top': 12, 'intro': True})
+            (settings.home() / 'bar.json').write_text('{"middle": "x", "top": -5, "intro": 1}', 'utf-8')
+            self.assertEqual(settings.load_place(), {'intro': False})
+            self.assertFalse((settings.home() / 'settings.json').exists(),
+                             'moving the bar must not freeze the default settings')
+
+
+class OwnHomeTests(unittest.TestCase):
+    def test_no_test_can_write_into_the_real_memory(self):
+        import re
+        uses = re.compile(r'^\s*"?(?:import (?:voice|bar|settings)\b|from (?:voice|bar|settings|bar_view|settings_window) import)', re.M)
+        for file in Path(__file__).parent.glob('test_*.py'):
+            text = file.read_text('utf-8')
+            if uses.search(text):
+                self.assertRegex(text, r'(?m)^import own_home\b', file.name)
+                self.assertLess(text.index('import own_home'), uses.search(text).start(), file.name)
 
 
 if __name__ == '__main__':

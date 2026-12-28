@@ -3,11 +3,9 @@
 Apps of the user are only matched with their windows, never pressed. Pressed are a Calculator, a Notepad and the
 Microsoft Store that this test opens itself, and the system buttons. Run: python -B test/live_taskbar.py
 """
-import ctypes
 from ctypes import wintypes
 import os
 import re
-import sys
 import tempfile
 import time
 
@@ -62,28 +60,33 @@ def matching():
 
 
 def order():
-    return [bg._class_name(w[0])[:22] + ('*' if bg._exstyle(w[0]) & 8 else '') for w in SCREEN.taskbar._windows() if not iconic(w[0])][:4]
+    return [bg._class_name(w[0])[:22] + ('*' if bg._exstyle(w[0]) & 8 else '')
+            for w in SCREEN.taskbar._windows() if not iconic(w[0])][:4]
 
 
 def own_app(session, script, title, hwnd, other):
     """Bring a window this test opened to the front from behind, from minimised, and leave it alone when in front."""
     part = taskbar.app_name(next(e.CurrentName for e in raw_buttons() if taskbar.is_app(e.CurrentAutomationId)
-                                 and hwnd in SCREEN.taskbar.app_windows(e.CurrentAutomationId[6:].strip(), e.CurrentName)))
+                                 and hwnd in SCREEN.taskbar.app_windows(e.CurrentAutomationId[6:].strip(),
+            e.CurrentName)))
     for n in range(ROUNDS):
         SCREEN.taskbar.raise_window(other)
         front = bg._root(bg.foreground_window()) == other
         behind = front and not SCREEN.taskbar.in_front(hwnd)
         spot = button(part)
         note = click(session, script, part, spot.x, spot.y)
-        check(f'{title} 在后面 {n + 1}{"" if behind else "（没能先放到后面）"}', behind and SCREEN.taskbar.in_front(hwnd) and 'to the front' in note, f'{note[-200:]} {order()}')
+        check(f'{title} 在后面 {n + 1}{"" if behind else "（没能先放到后面）"}',
+              behind and SCREEN.taskbar.in_front(hwnd) and 'to the front' in note, f'{note[-200:]} {order()}')
         user32.ShowWindow(wintypes.HWND(hwnd), 6)
         time.sleep(0.5)
         was = iconic(hwnd)
         spot = button(part)
         note = click(session, script, part, spot.x + (n - 1) * 45, spot.y)  # also a little beside the icon
-        check(f'{title} 最小化 {n + 1}', was and not iconic(hwnd) and SCREEN.taskbar.in_front(hwnd) and 'to the front' in note, note[-200:])
+        check(f'{title} 最小化 {n + 1}', was and not iconic(hwnd) and SCREEN.taskbar.in_front(hwnd)
+              and 'to the front' in note, note[-200:])
         note = click(session, script, part, spot.x, spot.y)
-        check(f'{title} 已在前面 {n + 1}', not iconic(hwnd) and SCREEN.taskbar.in_front(hwnd) and 'already in front' in note, note[-200:])
+        check(f'{title} 已在前面 {n + 1}', not iconic(hwnd) and SCREEN.taskbar.in_front(hwnd)
+              and 'already in front' in note, note[-200:])
 
 
 def shell_windows():
@@ -117,7 +120,8 @@ def system(session, script, name, away):
     where = bg._class_name(root), os.path.basename(SCREEN.taskbar._process(root)[1])
     app = button('Appid: Microsoft.WindowsCalculator') or button('電卓')
     answer = click(session, script, app.name, app.x, app.y)
-    check(f'「{name}」开着时点计算器', SCREEN.taskbar.in_front(away) and 'front' in answer and not bar.shell_panel(), f'{where} {answer[-160:]} {order()}')
+    check(f'「{name}」开着时点计算器', SCREEN.taskbar.in_front(away) and 'front' in answer and not bar.shell_panel(),
+          f'{where} {answer[-160:]} {order()}')
 
 
 def own_escape(name):
@@ -151,11 +155,13 @@ def main():
     os.environ.setdefault('DSH_SKYDIVE_HOME', tempfile.mkdtemp(prefix='skydive-home-'))
     lab.wait_idle(8)
     if not user32.IsWindowVisible(bg._root(bg.foreground_window())):
-        # A closed quick settings panel still holds the keyboard and Windows lets nobody take it; opening Start frees it.
+        # A closed quick settings panel still holds the keyboard and Windows lets nobody take it; opening Start frees
+        # it.
         SCREEN.press_taskbar(button('开始'))
         time.sleep(0.5)
         SCREEN.taskbar.leave_panel()
-    front, script = next((w[0] for w in SCREEN.taskbar._windows() if not iconic(w[0]) and not bg._exstyle(w[0]) & 8), 0), Script()
+    front, script = next((w[0] for w in SCREEN.taskbar._windows() if not iconic(w[0]) and not bg._exstyle(w[0]) & 8),
+                         0), Script()
     session = Session(Settings(memory=False, actionSpeed='fast', yieldToUser=False), script)
     calc = note = store = 0
     try:

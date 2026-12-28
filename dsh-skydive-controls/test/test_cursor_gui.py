@@ -11,7 +11,7 @@ import sys
 import time
 import unittest
 
-from cursor_overlay import CursorOverlay, POINTER_FILL, TRAIL_BRIGHT
+from cursor_overlay import CursorOverlay, TRAIL_BRIGHT
 
 
 GUI_ENABLED = os.environ.get('SKYDIVE_GUI_TEST') == '1' and sys.platform == 'win32'
@@ -52,13 +52,20 @@ class CursorOverlayGuiTests(unittest.TestCase):
 
     def setUp(self):
         import tkinter as tk
+        end = time.monotonic() + 3  # Windows has none for a moment after the window of the test before is gone
+        while not self.GetForegroundWindow() and time.monotonic() < end:
+            time.sleep(.02)
         self.foreground_before = self.GetForegroundWindow()
         self.root = tk.Tk()
         self.root.withdraw()
         self.root.update()
         # The real bar owns a long-lived root. This standalone smoke creates
         # one only for the test, so hand its initial focus back first.
-        self.SetForegroundWindow(self.foreground_before)
+        end = time.monotonic() + 3  # Windows may refuse the first tries
+        while self.GetForegroundWindow() != self.foreground_before and time.monotonic() < end:
+            ctypes.windll.user32.keybd_event(0xFC, 0, 0, 0), ctypes.windll.user32.keybd_event(0xFC, 0, 2, 0)
+            self.SetForegroundWindow(self.foreground_before)
+            time.sleep(.02)
         self.assertEqual(self.GetForegroundWindow(), self.foreground_before)
         self.addCleanup(self._destroy)
         self.overlay = CursorOverlay(self.root)
@@ -88,6 +95,11 @@ class CursorOverlayGuiTests(unittest.TestCase):
         target = bytes(rgb)
         return sum(raw[offset:offset + 3] == target for offset in range(0, len(raw), 3))
 
+    def blue(self, image, box):
+        """Pixels of the pointer's own blue shades."""
+        raw = image.crop(box).tobytes()
+        return sum(raw[i + 2] > 225 and raw[i + 2] - raw[i] > 120 for i in range(0, len(raw), 3))
+
     def test_transparent_pointer_renders_click_through_hides_for_screenshot_and_cleans_up(self):
         overlay = self.overlay
         self.assertIsNone(overlay.failure)
@@ -107,7 +119,7 @@ class CursorOverlayGuiTests(unittest.TestCase):
         # The pointer rests at the click target, then at the drag endpoint.
         box = (x - 150, y - 40, x + 55, y + 140)
         baseline = self.grab()
-        before = self.count(baseline, POINTER_FILL, box)
+        before = self.blue(baseline, box)
         evidence_dir = os.environ.get('SKYDIVE_GUI_SCREENSHOT_DIR')
         if evidence_dir:
             Path(evidence_dir).mkdir(parents=True, exist_ok=True)
@@ -128,7 +140,7 @@ class CursorOverlayGuiTests(unittest.TestCase):
         clicked = self.grab()
         if evidence_dir:
             clicked.save(Path(evidence_dir) / 'cursor-click.png')
-        self.assertGreater(self.count(clicked, POINTER_FILL, box) - before, 80)
+        self.assertGreater(self.blue(clicked, box) - before, 80)
         # Opaque pointer pixels still belong to an interaction-transparent window.
         hit_hwnd = self.WindowFromPoint(self.POINT(x + 8, y + 12))
         self.assertNotEqual(int(hit_hwnd or 0), int(hwnd))
@@ -165,7 +177,7 @@ class CursorOverlayGuiTests(unittest.TestCase):
         self.assertFalse(overlay._shown)
         self.assertFalse(self.IsWindowVisible(hwnd))
         suspended = self.grab()
-        self.assertLessEqual(self.count(suspended, POINTER_FILL, box) - before, 10)
+        self.assertLessEqual(self.blue(suspended, box) - before, 10)
         overlay.resume()
         self.pump(0.08)
         self.assertTrue(overlay._shown)
@@ -174,7 +186,7 @@ class CursorOverlayGuiTests(unittest.TestCase):
         resumed = self.grab()
         if evidence_dir:
             resumed.save(Path(evidence_dir) / 'cursor-resumed.png')
-        self.assertGreater(self.count(resumed, POINTER_FILL, box) - before, 80)
+        self.assertGreater(self.blue(resumed, box) - before, 80)
         self.assertEqual(self.GetForegroundWindow(), foreground)
 
         overlay.end()
@@ -182,7 +194,7 @@ class CursorOverlayGuiTests(unittest.TestCase):
         self.assertFalse(overlay._shown)
         self.assertFalse(self.IsWindowVisible(hwnd))
         ended = self.grab()
-        self.assertLessEqual(abs(self.count(ended, POINTER_FILL, box) - before), 10)
+        self.assertLessEqual(abs(self.blue(ended, box) - before), 10)
         self.assertIsNone(overlay.failure)
 
 
