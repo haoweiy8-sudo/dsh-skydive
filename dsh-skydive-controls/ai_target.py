@@ -426,7 +426,8 @@ class NativeInput:
         def hit():
             nonlocal moved
             api, node = bg._Uia.element_at(*point)
-            if not node or not api.CompareElements(node,button) or not button.CurrentIsEnabled or not chat_button(button):
+            if (not node or not api.CompareElements(node,button) or not button.CurrentIsEnabled
+                    or not chat_button(button)):
                 return False
             if moved and bg.cursor_pos() != point:
                 return False

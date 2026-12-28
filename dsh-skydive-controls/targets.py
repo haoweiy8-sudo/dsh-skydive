@@ -7,6 +7,8 @@ Nothing here knows about a particular application.
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass, replace
 import re
 import shlex
@@ -27,7 +29,8 @@ SLIDER, SPINNER, COMBO, THUMB = 50015, 50016, 50003, 50027
 _ALIASES = (
     ('+', 'plus', 'add', 'addition', '加', '加号', '加號', '加法', 'プラス', '加算', '足す'),
     ('-', '−', '–', 'minus', 'subtract', 'subtraction', '减', '减号', '減', '減號', '减法', 'マイナス', '減算', '引く'),
-    ('*', '×', '✕', 'x', 'multiply', 'multiply by', 'multiplication', 'times', '乘', '乘以', '乘号', '乘號', '乘法', '乗算', '掛ける'),
+    ('*', '×', '✕', 'x', 'multiply', 'multiply by', 'multiplication', 'times', '乘', '乘以', '乘号', '乘號', '乘法', '乗算',
+     '掛ける'),
     ('/', '÷', 'divide', 'divide by', 'division', '除', '除以', '除号', '除號', '除法', '除算', '割る'),
     ('=', 'equals', 'equal', 'equal sign', '等于', '等於', '等号', '等號', 'イコール'),
     ('.', 'decimal separator', 'decimal point', 'point', 'dot', '小数点', '小數點', '小数点分隔符', '小數點分隔符號'),
@@ -105,8 +108,84 @@ def similar(label, control):
     return long.startswith(short) or re.search(rf'(?:^|[\s,，、|/]){re.escape(short)}(?:$|[\s,，、|/])', long) is not None
 
 
+_LABELS = ('label', 'name', 'text', 'target', 'element', 'title', 'caption', 'control', 'button')
+_PLACES = ('into', 'window', 'in', 'field', 'target', 'title', 'label', 'name', 'element')
+_SPOTS = ('x', 'coordinate', 'coordinates', 'position', 'point', 'at', 'pos', 'center')
+_KEYS_INTO = re.compile(r'^(?:press|hotkey)\s+\S+\s+(?:in|into)\s+"([^"]+)"\s*$', re.I)
+
+
+def _first(args, fields):
+    return next((args[field].strip() for field in fields if isinstance(args.get(field), str) and args[field].strip()),
+                '')
+
+
+def _number(value):
+    try:
+        return float(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+
+
+def _spot(value):
+    """(x, y) of a list: a point, or the centre of a box."""
+    if not isinstance(value, (list, tuple)) or len(value) not in (2, 4):
+        return None
+    numbers = [_number(item) for item in value]
+    if not all(isinstance(item, (int, float)) for item in numbers):
+        return None
+    return tuple(numbers) if len(numbers) == 2 else ((numbers[0] + numbers[2]) / 2, (numbers[1] + numbers[3]) / 2)
+
+
+def tidy(cmd):
+    """The same action with its parts under the names used here.
+
+    Several actions exist only as JSON, so the model often writes clicks and keys as JSON too, and it does not always
+    call the parts the same: {"verb":"click","x":1,"y":2,"text":"OK"} is as clear as click 1 2 "OK".
+    """
+    raw = str(cmd.raw or '').strip()
+    if not raw.startswith('{'):
+        found = _KEYS_INTO.match(raw.replace('“', '"').replace('”', '"'))
+        return replace(cmd, args={**cmd.args, 'into': found[1].strip()}) if found else cmd
+    verb, args = cmd.verb.lower(), dict(cmd.args)
+    if verb in (*CLICKS, 'scroll'):
+        spot = (next((spot for field in _SPOTS if (spot := _spot(args.get(field)))), None)
+                or (_number(args.get('x')), _number(args.get('y'))))
+        args.update(zip('xy', spot))
+    if verb in CLICKS:
+        side = str(args.get('button') or '').lower()
+        side = side if side in ('left', 'right', 'middle') else None
+        args = {'x': args['x'], 'y': args['y'], **({'button': side} if side else {}),
+                'label': _first({**args, 'button': None} if side else args, _LABELS)}
+    elif verb == 'drag':
+        ends = {}
+        for end, fields, x, y in (('source', ('source', 'from', 'start'), 'x1', 'y1'),
+                                  ('target', ('target', 'to', 'end'), 'x2', 'y2')):
+            spot = (next((spot for field in fields if (spot := _spot(args.get(field)))), None)
+                    or (_number(args.get(x)), _number(args.get(y))))
+            ends |= {x: spot[0], y: spot[1], end: _first(args, fields)}
+        args = ends
+    elif verb == 'type':
+        text = next((args[field] for field in ('text', 'value', 'content') if isinstance(args.get(field), str)), '')
+        args = {'text': text, 'into': _first(args, _PLACES)}
+    elif verb in ('press', 'hotkey'):
+        keys = next((args[field] for field in ('keys', 'key', 'shortcut', 'combo', 'text') if args.get(field)), ())
+        if isinstance(keys, str):
+            keys = [keys] if len(keys.strip()) < 2 else re.split(r'\s*\+\s*|\s+', keys.strip())
+        args = {'keys': [str(key).strip().lower() for key in keys if str(key).strip()], 'into': _first(args, _PLACES)}
+    elif verb in ('open_app', 'open_url', 'mark', 'window', 'wait_for') and not args.get('text'):
+        args['text'] = _first(args, ('name', 'label', 'title', 'target', 'window', 'app', 'url', 'value'))
+    return replace(cmd, args=args)
+
+
+def placed(cmd, *fields):
+    """Raise TargetError when an action has no usable coordinates."""
+    if not all(isinstance(cmd.args.get(field), (int, float)) for field in fields):
+        raise TargetError(f'Not done: say where, with numbers for {", ".join(fields)}, as in click X Y "visible label"')
+
+
 def click_label(cmd):
     """The target name the model wrote after the coordinates, or ''."""
+    cmd = tidy(cmd)
     for field in ('label', 'name', 'target'):
         if isinstance(cmd.args.get(field), str):
             return cmd.args[field].strip()
@@ -127,6 +206,7 @@ _INTO = re.compile(r'^type\s+"((?:[^"\\]|\\.)*)"\s+(?:in|into)\s+"([^"]+)"\s*$',
 
 def typed(cmd):
     """(text, window or field name) of a type command."""
+    cmd = tidy(cmd)
     into = cmd.args.get('into')
     if isinstance(into, str):
         return str(cmd.args.get('text') or ''), into.strip()
@@ -210,26 +290,25 @@ class Screen:
 
     def layout(self):
         """The windows of the screenshot that is being taken, front to back."""
-        import ctypes
         bg, out = self.bg, []
 
         def each(hwnd, _):
             hwnd, box = int(hwnd or 0), bg._RECT()
-            if not bg._skip_toplevel(hwnd) and bg._GetWindowRect(hwnd, ctypes.byref(box)) and box.right > box.left and box.bottom > box.top:
+            if (not bg._skip_toplevel(hwnd) and bg._GetWindowRect(hwnd, ctypes.byref(box)) and box.right > box.left
+                    and box.bottom > box.top):
                 out.append((hwnd, (box.left, box.top, box.right, box.bottom)))
             return True
         bg._EnumWindows(bg.WNDENUMPROC(each), 0)
         # While Start or Search is open Windows leaves the taskbar, and that panel itself, out of its list.
         box = bg._RECT()
         for hwnd in (*self.taskbar.bars(), bg._root(bg.foreground_window() or 0)):
-            if hwnd and hwnd not in dict(out) and not bg._skip_toplevel(hwnd) and bg._GetWindowRect(hwnd, ctypes.byref(box)):
+            if (hwnd and hwnd not in dict(out) and not bg._skip_toplevel(hwnd)
+                    and bg._GetWindowRect(hwnd, ctypes.byref(box))):
                 out.insert(0, (hwnd, (box.left, box.top, box.right, box.bottom)))
         return out
 
     def blocked(self, root):
         """Title of the dialog that keeps this window from taking input, or None."""
-        import ctypes
-        from ctypes import wintypes
         user32 = ctypes.windll.user32
         if not root or user32.IsWindowEnabled(wintypes.HWND(root)):
             return None
@@ -243,8 +322,6 @@ class Screen:
             engine = self.bg.engine()
             focus, root = engine._keyboard_target()
             if 'edit' in self.bg._class_name(focus).lower():
-                import ctypes
-                from ctypes import wintypes
                 style = ctypes.windll.user32.GetWindowLongW(wintypes.HWND(focus), -16)
                 return bool(style & 0x20) and self.bg._class_name(focus).lower() == 'edit'
             if self.field and self.field[0] == root:
@@ -262,7 +339,8 @@ class Screen:
                 return None
             pattern = self.bg._Uia.pattern(element, 10004, 'IUIAutomationScrollPattern')
             try:
-                if pattern is not None and (pattern.CurrentVerticallyScrollable or pattern.CurrentHorizontallyScrollable):
+                if pattern is not None and (pattern.CurrentVerticallyScrollable
+                                            or pattern.CurrentHorizontallyScrollable):
                     return round(pattern.CurrentVerticalScrollPercent), round(pattern.CurrentHorizontalScrollPercent)
             except Exception:
                 return None
@@ -284,7 +362,7 @@ class Screen:
         hwnd = self.bg.window_at(x, y)
         return self.bg._root(hwnd) if hwnd else 0
 
-    def _find(self, root, kinds):
+    def _find(self, root, kinds, hidden=None):
         uia = self.bg._Uia.client()
         if uia is None or not root:
             return []
@@ -300,17 +378,136 @@ class Screen:
             out = []
             for i in range(min(found.Length, 4000)):
                 item = found.GetElement(i)
+                if item.CachedIsOffscreen:
+                    if hidden is not None and item.CachedIsEnabled and int(item.CachedControlType) in (EDIT, COMBO):
+                        hidden.append(str(item.CachedName or '').strip())
+                    continue
                 box = item.CachedBoundingRectangle
-                if item.CachedIsEnabled and not item.CachedIsOffscreen and box.right > box.left and box.bottom > box.top:
+                if item.CachedIsEnabled and box.right > box.left and box.bottom > box.top:
                     name, ident = str(item.CachedName or '').strip(), str(item.CachedAutomationId or '')
                     out.append(Control(taskbar.app_name(name) if taskbar.is_app(ident) else name, ident,
-                                       int(item.CachedControlType), (box.left + box.right) // 2, (box.top + box.bottom) // 2))
+                                       int(item.CachedControlType), (box.left + box.right) // 2,
+                                       (box.top + box.bottom) // 2))
             return out
         except Exception:
             return []
 
     def controls(self, root):
         return self._find(root, (*PRESSABLE, EDIT, SLIDER))
+
+    def _hidden(self, root):
+        """Text fields and drop-downs of a page that are scrolled out of view: [(name, element)]."""
+        uia = self.bg._Uia.client()
+        if uia is None or not root:
+            return []
+        try:
+            wanted = uia.CreateAndCondition(uia.CreatePropertyCondition(30022, True), uia.CreateOrCondition(
+                uia.CreatePropertyCondition(30003, EDIT), uia.CreatePropertyCondition(30003, COMBO)))
+            found = uia.ElementFromHandle(root).FindAll(4, wanted)
+            items = [found.GetElement(i) for i in range(min(found.Length, 200))]
+            return [(name, item) for item in items
+                    if item.CurrentIsEnabled and (name := str(item.CurrentName or '').strip())]
+        except Exception:
+            return []
+
+    def page_fields(self, root):
+        """In one query: the fields and drop-downs in view, and the names of those scrolled out of view."""
+        hidden = []
+        seen = self._find(root, (EDIT, COMBO), hidden)
+        return seen, [name for name in hidden if name and not _FIND.search(name)]
+
+    def reveal(self, root, name):
+        """Scroll the page until the one field with this name is in view. False when there is none, or more than one."""
+        hits = [item for label, item in self._hidden(root) if norm(label) == norm(name)]
+        if len(hits) != 1:
+            return False
+        try:
+            self.bg._Uia.pattern(hits[0], 10017, 'IUIAutomationScrollItemPattern').ScrollIntoView()
+        except Exception:
+            return False
+        last, end = None, time.monotonic() + 1.5
+        while time.monotonic() < end:  # smooth scrolling: wait until it has come to rest
+            time.sleep(0.06)
+            try:
+                box = hits[0].CurrentBoundingRectangle
+                now = box.left, box.top, bool(hits[0].CurrentIsOffscreen)
+            except Exception:
+                return False
+            if now == last and not now[2]:
+                return True
+            last = now
+        return False
+
+    def choose(self, root, box, name, *, only_look=False):
+        """The exact entry of a drop-down that `name` means; unless `only_look`, select it and return what is shown then."""
+        uia, wanted = self.bg._Uia.client(), norm(name)
+        found = uia.ElementFromHandle(root).FindAll(4, uia.CreatePropertyCondition(30003, COMBO))
+        boxes = [item for item in map(found.GetElement, range(found.Length)) if norm(item.CurrentName) == norm(box.name)
+                 and (r := item.CurrentBoundingRectangle).left <= box.x < r.right and r.top <= box.y < r.bottom]
+        if len(boxes) != 1:
+            raise TargetError(f'Not chosen: the drop-down "{box.name[:60]}" is no longer where it was. Look again')
+        combo = boxes[0]
+        folding = self.bg._Uia.pattern(combo, 10005, 'IUIAutomationExpandCollapsePattern')
+
+        def entries():
+            inside = combo.FindAll(4, uia.CreatePropertyCondition(30003, 50007))
+            return {str(item.CurrentName or '').strip(): item
+                    for item in map(inside.GetElement, range(min(inside.Length, 500)))}
+        opened = False
+        try:
+            items = entries()
+            if not items and folding is not None:
+                folding.Expand()
+                opened, end = True, time.monotonic() + 1.0
+                while not items and time.monotonic() < end:
+                    time.sleep(0.05)
+                    items = entries()
+            if not items:
+                raise TargetError(f'Not chosen: the entries of "{box.name[:60]}" cannot be read. Open it with a click and use its entries')
+            hits = ([text for text in items if norm(text) == wanted]
+                    or [text for text in items if wanted and wanted in norm(text)])
+            if len(hits) != 1:
+                raise TargetError(f'Not chosen: "{box.name[:40]}" has {len(hits) or "no"} entries named "{name[:40]}". Its entries: '
+                                  + ', '.join(f'"{text[:30]}"' for text in list(items)[:20]))
+            if only_look:
+                return hits[0]
+            self.bg._Uia.pattern(items[hits[0]], 10010, 'IUIAutomationSelectionItemPattern').Select()
+            value, end = '', time.monotonic() + 0.8
+            while norm(value) != norm(hits[0]) and time.monotonic() < end:
+                time.sleep(0.05)
+                pattern = self.bg._Uia.pattern(combo, 10002, 'IUIAutomationValuePattern')
+                value = str(pattern.CurrentValue or '') if pattern is not None else hits[0]
+            return value
+        except TargetError:
+            raise
+        except Exception as exc:
+            raise TargetError(f'Not chosen: "{box.name[:60]}" did not answer ({type(exc).__name__}). Look again') from None
+        finally:
+            if opened:
+                try:
+                    if int(folding.CurrentExpandCollapseState):
+                        folding.Collapse()
+                except Exception:
+                    pass
+
+    def focus_text(self, root):
+        """Aim typing at the only text area of a classic window that was never clicked.
+
+        A window in the background may have no focused control; characters sent to its frame would simply be lost.
+        """
+        engine, bg, found = self.bg.engine(), self.bg, []
+        if (engine._last_uia_point is not None or self.is_web(root)
+                or 'edit' in bg._class_name(engine._keyboard_target()[0]).lower()):
+            return
+
+        def each(hwnd, _):
+            hwnd = int(hwnd or 0)
+            if 'edit' in bg._class_name(hwnd).lower() and ctypes.windll.user32.IsWindowVisible(wintypes.HWND(hwnd)):
+                found.append(hwnd)
+            return True
+        ctypes.windll.user32.EnumChildWindows(wintypes.HWND(root), bg.WNDENUMPROC(each), 0)
+        if len(found) == 1:
+            engine._last_hwnd = found[0]
 
     def pieces(self, root):
         """Controls and plain text, for things to drag."""
@@ -341,7 +538,6 @@ class Screen:
 
     def visible(self):
         """Titles whose title bar is really on the main screen, so naming them tells the model nothing new."""
-        import ctypes
         box, titles = self.bg._RECT(), []
         width, height = (ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1))
         for root, title in self.windows():
@@ -374,13 +570,12 @@ class Screen:
         if point is None:
             focus, root = engine._keyboard_target()
             if 'edit' in self.bg._class_name(focus).lower():
-                import ctypes
-                from ctypes import wintypes
                 send = ctypes.windll.user32.SendMessageTimeoutW
                 buffer, done = ctypes.create_unicode_buffer(60001), ctypes.c_size_t()
                 send.argtypes = (wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_void_p, wintypes.UINT,
                                  wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
-                return buffer.value if send(focus, 0x000D, 60000, buffer, 2, 500, ctypes.byref(done)) else None  # WM_GETTEXT
+                # WM_GETTEXT
+                return buffer.value if send(focus, 0x000D, 60000, buffer, 2, 500, ctypes.byref(done)) else None
             if not self.field or self.field[0] != root:
                 return None
             point = self.field[1:]
@@ -392,6 +587,45 @@ class Screen:
             return None if pattern is None else str(pattern.CurrentValue or '')
         except Exception:
             return None
+
+    def select_all(self, root):
+        """Make sure that Ctrl+A selected the whole text of the field of a page; None when that cannot be read.
+
+        The keys reach a background page only while Windows shares the state of Ctrl with it, which sometimes fails.
+        Typing would then add to the old text instead of replacing it.
+        """
+        if not self.is_web(root) or not self.in_field(root):
+            return None
+        try:
+            _, element = self.bg._Uia.element_at(*self.field[1:])
+            pattern = element and self.bg._Uia.pattern(element, 10014, 'IUIAutomationTextPattern')
+            if not pattern:
+                return None
+            whole = ''.join(pattern.DocumentRange.GetText(20000).split())
+
+            def selected():
+                parts = pattern.GetSelection()
+                return ''.join(''.join(parts.GetElement(i).GetText(20000)
+                                       for i in range(parts.Length)).split()) == whole
+            for tried in range(3):
+                for _ in range(3):
+                    if selected():
+                        return True
+                    time.sleep(0.04)
+                if tried < 2:
+                    pattern.DocumentRange.Select()
+            return False
+        except Exception:
+            return None
+
+    def arrange(self, action, name):
+        """Minimise, maximise, restore or resize a window."""
+        return taskbar.Taskbar(self.bg).arrange(action, name)
+
+    def look_up(self, text, at):
+        """Where a text is on the screen: ((box, kind, name) or None, how many)."""
+        import marking
+        return marking.Finder(self.bg).find(self, text, at)
 
     def is_files(self, root):
         return self.bg._class_name(root).lower() in ('cabinetwclass', 'explorewclass', 'progman', 'workerw')
@@ -410,8 +644,9 @@ class Screen:
 
 def drag_labels(cmd):
     """(source, destination) named after the coordinates of a drag."""
+    cmd = tidy(cmd)
     args = cmd.args
-    if args.get('source') or args.get('target'):
+    if 'source' in args or 'target' in args:
         return str(args.get('source') or '').strip(), str(args.get('target') or '').strip()
     names = re.findall(r'"((?:[^"\\]|\\.)*)"', str(cmd.raw or '').replace('“', '"').replace('”', '"'))
     return (names + ['', ''])[0].strip(), (names + ['', ''])[1].strip()
@@ -421,7 +656,8 @@ def _heads(title, x, y, pieces):
     """An empty spot belongs to the area under this title: no other text or control is nearer to it."""
     def far(item):
         return (item.x - x) ** 2 + (item.y - y) ** 2
-    return title.y <= y and not any(item.name and norm(item.name) != norm(title.name) and far(item) <= far(title) for item in pieces)
+    return title.y <= y and not any(item.name and norm(item.name) != norm(title.name) and far(item) <= far(title)
+                                    for item in pieces)
 
 
 def _drag_end(screen, root, label, x, y, what):
@@ -491,7 +727,8 @@ def _unique(label, controls):
 def _covers(screen, root, item):
     """The control's centre is really on top, not under another window or panel."""
     seen = screen.at(item.x, item.y)
-    return screen.root_at(item.x, item.y) == root and (not seen.name or same(item.name, seen) or norm(seen.name) == norm(item.name))
+    return (screen.root_at(item.x, item.y) == root
+            and (not seen.name or same(item.name, seen) or norm(seen.name) == norm(item.name)))
 
 
 @dataclass(frozen=True)
@@ -504,8 +741,6 @@ class Aim:
 
 def mouse_spot():
     """Where the user's own mouse is; background actions never move it."""
-    import ctypes
-    from ctypes import wintypes
     spot = wintypes.POINT()
     ctypes.windll.user32.GetCursorPos(ctypes.byref(spot))
     return spot.x, spot.y
@@ -573,7 +808,7 @@ def aim(screen, label, x, y, *, blind=()):
         if root in blind:
             return Aim(here, root, checked=False)
         raise TargetError(f'Not clicked: no control named "{label[:60]}" was found and the one at that point has no readable '
-                          'name. Check the screenshot; if the point is right, repeat the same click alone', unnamed=root)
+                          'name. Check the screenshot; if the point is right, repeat the same click alone and name it by what it does, such as "next page icon"', unnamed=root)
     raise TargetError(f'Not clicked: that point is "{here.name[:60]}", not "{label[:60]}", and no control with that name was '
                       f'found. Look again; if "{here.name[:60]}" is the one you want, repeat with exactly that name')
 
@@ -584,9 +819,11 @@ class Typing:
     root: int
     keys: tuple = ()      # on-screen keys to press instead of posting characters
     field: Control | None = None  # a named field to select first
+    choice: bool = False  # `field` is a drop-down and `text` one of its entries
+    scrolled: bool = False  # the page was scrolled to bring the field into view
 
 
-def _window(screen, name):
+def _window(screen, name, done='Not typed'):
     wanted, windows = norm(name), screen.windows()
     exact = [root for root, title in windows if norm(title) == wanted]
     if exact:
@@ -595,7 +832,7 @@ def _window(screen, name):
         return 0
     near = [root for root, title in windows if wanted in norm(title)]
     if len(near) > 1:
-        raise TargetError(f'Not typed: several windows match "{name[:60]}". Use the full window title')
+        raise TargetError(f'{done}: several windows match "{name[:60]}". Use the full window title')
     return near[0] if near else 0
 
 
@@ -606,14 +843,20 @@ def _titles(screen):
 
 def plan_typing(screen, text, into='', *, opened=False):
     """Choose the window and the way to deliver `text`; raises TargetError when it would go astray."""
-    field = None
+    field, scrolled = None, False
     if into:
         root = _window(screen, into)
         if not root:
             base = screen.keyboard() or (screen.front() if opened else 0)
             shown_now = screen.visible()
             places = [base] if base else [r for r, title in screen.windows() if title in shown_now][:4]
-            found = [(r, item) for r in places for item in _unique(into, screen.controls(r)) if item.edit]
+
+            def named():
+                return [(r, item) for r in places
+                        for item in _unique(into, screen.controls(r)) if item.edit or item.kind == COMBO]
+            found = named()
+            if not found and sum(bool(screen.reveal(r, into)) for r in places if screen.is_web(r)) == 1:
+                found, scrolled = named(), True
             if len(found) != 1:
                 raise TargetError(f'Not typed: no single window or text field is named "{into[:60]}". Use the title exactly as '
                                   'shown in its title bar, or click the field first' + _titles(screen))
@@ -625,6 +868,8 @@ def plan_typing(screen, text, into='', *, opened=False):
                               'Use: type "text" into "window title"' + _titles(screen))
     if not text:
         raise TargetError('Not typed: the text is empty')
+    if field is not None and field.kind == COMBO:
+        return Typing(text, root, field=field, choice=True, scrolled=scrolled)
     if field is None and screen.is_web(root) and not screen.in_field(root):
         # Letters that reach a page outside its fields are shortcuts there ("e" archives, "#" deletes).
         fields = text_fields(screen, root)
@@ -634,7 +879,7 @@ def plan_typing(screen, text, into='', *, opened=False):
                               + (f', or use its name: type "text" into one of {named}' if named else ''))
         field = fields[0]
     if field is not None or not screen.needs_controls(root) or screen.field_selected(root):
-        return Typing(text, root, field=field)
+        return Typing(text, root, field=field, scrolled=scrolled)
     return Typing(text, root, keys=on_screen_keys(text, screen.controls(root)))
 
 
@@ -659,17 +904,29 @@ def on_screen_keys(text, controls):
     return tuple(keys)
 
 
-def plan_press(screen, keys, *, opened=False):
+def plan_press(screen, keys, into='', *, opened=False):
     """Window for a key press, or the on-screen key that stands for it; raises TargetError."""
-    root = screen.keyboard() or (screen.front() if opened else 0)
+    root = _window(screen, into, 'Not pressed') if into else screen.keyboard() or (screen.front() if opened else 0)
     if not root:
-        raise TargetError('Not pressed: it is not clear which window should receive this. Click its text field first')
+        why = f'no window is called "{into[:60]}"' if into else 'it is not clear which window should receive this'
+        raise TargetError(f'Not pressed: {why}. Name it: hotkey {"+".join(keys)} into "window title"' + _titles(screen))
     if not screen.needs_controls(root):
         return Typing('', root)
     single = {'enter': '\n', 'return': '\n', 'plus': '+', 'minus': '-'}.get(keys[0], keys[0]) if len(keys) == 1 else ''
     if len(single) == 1 and not screen.field_selected(root):
         return Typing(single, root, keys=on_screen_keys(single, screen.controls(root)))
     raise TargetError('Not pressed: this window takes no background key presses. Click its controls by name instead')
+
+
+_BLANK = re.compile(r'空白(?:工作簿|文档|演示文稿)|空白のブック|白紙の文書|新しいプレゼンテーション|blank (?:workbook|document|presentation)', re.I)
+
+
+def blank_tile(screen, root, keys):
+    """The tile that does what ctrl+n means on the start page of an Office program, which takes that shortcut without any effect."""
+    if sorted(keys) not in (['ctrl', 'n'], ['control', 'n']):
+        return None
+    found = {(item.x, item.y): item for item in screen.controls(root) if _BLANK.fullmatch(item.name.strip())}
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def is_keypad(controls):
@@ -688,11 +945,18 @@ def typing_facts(screen):
         if title not in front or len(parts) >= 4:
             continue
         keypad = screen.needs_controls(root) and is_keypad(screen.controls(root))
-        fields = [f'"{item.name[:40]}"' for item in text_fields(screen, root) if item.name][:4] if screen.is_web(root) else []
+        fields = []
+        if screen.is_web(root):
+            seen, hidden = screen.page_fields(root)
+            fields = [f'"{item.name[:40]}"' for item in seen
+                      if item.edit and item.name and not _FIND.search(item.name)][:12]
+            fields += [f'"{item.name[:40]}" (drop-down)' for item in seen if item.kind == COMBO and item.name][:6]
+            fields += [f'"{name[:40]}" (out of view)' for name in dict.fromkeys(hidden)][:12]
         parts.append(f'"{title[:60]}"' + (f' (its text fields: {", ".join(fields)}; use the field name as the window title)' if fields else ''
                                           ) + (' (its on-screen keys count as a keyboard: send the whole expression in ONE `type` '
                                           'line, do not click the keys)' if keypad else ''))
-    return 'Windows on the screen that `type "text" into "window title"` can reach: ' + '; '.join(parts) if parts else ''
+    return ('Windows on the screen that `type "text" into "window title"` can reach: ' + '; '.join(parts) if parts
+            else '')
 
 
 def shown(screen, root):

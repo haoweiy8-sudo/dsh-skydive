@@ -1,4 +1,6 @@
 """Muted-by-default DSH companion. Only the Tk thread mutates the view."""
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,37 @@ import re
 import sys
 import threading
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # DSH starts this file in isolated mode, which leaves it out
+
+from phrases import is_close
+
+LEAVE_S, LEAVE_READING_S = 8, 25  # countdown before the bar closes itself; longer when an answer is on the screen
+
+INTRO = ('点左边的圆标，可以看用量、打开设置或关闭。拖动可以换位置，下次还在那里。\n'
+         '开麦或执行任务时会读取屏幕，并把文字和截图发给所选模型。连按两次 Esc 全部停止。')  # once, on the first start
+
+LABELS = {  # the state of the bar
+    'paused': '控制电脑', 'starting': '准备中…', 'listening': '正在听，请说', 'working': '随时可以改要求',
+    'stopping': '正在停止…', 'closed': '已关闭',
+}
+ISSUES = {  # why it stopped
+    'mic': '麦克风不可用', 'model': '语音模型不可用', 'bridge': '模型服务不可用', 'route': '所选模型不可用',
+    'failed': '启动或执行失败', 'locked': '桌面已锁定', 'release_failed': '已停 · 请手动松开键鼠',
+}
+FEEDBACK = {  # what became of a sentence for a chat, a selection or the memory
+    'blocked': '未提交 · 请核对口令、会话权限和空输入框', 'draft': '已填入草稿 · 未发送',
+    'requested': '已请求提交 · 请在目标聊天确认', 'partial': '可能只写入部分文字 · 请核对，未重试',
+    'uncertain': '结果未确认 · 请先核对聊天，未重试', 'manual': '已填草稿 · 请手动发送',
+    'unrecognized': '未识别到 AI 聊天框 · 未接管', 'changed': '目标已变 · 已取消接管', 'expired': '接管已过期',
+    'cancelled': '已取消接管', 'halted': '已停止当前任务', 'declined': '你没有批准，任务已停止',
+    'cleared': '已清除屏幕标注', 'remembered': '已记住（只存在本机）', 'forgotten': '本机记忆已清空',
+    'dropped': '已取消排队的任务', 'memory_off': '记忆功能已关闭，可在设置中打开',
+    'mic_failed': '麦克风打不开，仍可打字',
+}
+AI_NAMES = {  # chats that can be taken over
+    'chatgpt': 'ChatGPT', 'claude': 'Claude', 'gemini': 'Gemini', 'deepseek': 'DeepSeek', 'copilot': 'Copilot',
+}
 
 
 def command_lines(stream):
@@ -71,8 +104,6 @@ class FocusKeeper:
 
 
 def focus_probe():
-    import ctypes
-    from ctypes import wintypes
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetAsyncKeyState.restype = ctypes.c_short
@@ -84,8 +115,6 @@ def focus_probe():
 
 def shell_panel():
     """Start, search, quick settings, task view and widgets close themselves as soon as they lose the keyboard."""
-    import ctypes
-    from ctypes import wintypes
     from taskbar import PANELS
     user32, name = ctypes.windll.user32, ctypes.create_unicode_buffer(120)
     user32.GetForegroundWindow.restype = wintypes.HWND
@@ -105,6 +134,8 @@ class BarState:
         self.notice = None
         self.handoff = None
         self.draft = None  # typed text not yet picked up by a running session
+        self.leave = self.leave_due = None  # see VoiceSession.leave
+        self.answered = False
 
     @property
     def mic_on(self):
@@ -118,6 +149,9 @@ class BarState:
         text = text.strip()
         if not text or self.closing or self.state in ('closed', 'stopping'):
             return False
+        if is_close(text):  # needs no session, and ends a running one like the close button
+            self.command('close')
+            return True
         if self.session is not None:
             return bool(self.session.submit(text))
         self.draft = text
@@ -143,6 +177,34 @@ class BarState:
     def stop_task(self):
         if self.session is not None and self.state == 'working':
             self.session.stop_task()
+
+    def stay(self):
+        """The user does not want the bar to close itself now."""
+        self.leave = self.leave_due = None
+        if self.session is not None:
+            self.session.leave = None
+
+    def leaving(self, typing=False):
+        """Seconds until the bar closes itself, or None. Closes it when the time has come."""
+        if self.closing or self.state == 'closed':
+            return None
+        if self.session is not None:
+            self.leave = getattr(self.session, 'leave', None)
+            self.answered = bool(getattr(self.session, 'said', False))
+        if self.leave == 'now':
+            self.command('close')
+        elif self.leave == 'done' and typing:
+            self.stay()
+        elif self.leave == 'done' and self.state in ('listening', 'paused'):
+            now = time.monotonic()
+            if self.leave_due is None:
+                self.leave_due = now + (LEAVE_READING_S if self.answered else LEAVE_S)
+            if now < self.leave_due:
+                return int(self.leave_due - now + .999)
+            self.command('close')
+        else:
+            self.leave_due = None
+        return None
 
     def manual_select(self):
         if self.session and self.state == 'listening' and not self.closing:
@@ -182,12 +244,14 @@ class BarState:
                 self.session.stop()
 
     def _start(self, **options):
+        self.leave = self.leave_due = None
         self._set('starting')
 
         def report(state, error=None, notice=None, handoff=None):
             if self.session is not session:
                 return
             if state == 'paused':
+                self.leave = getattr(session, 'leave', None)
                 self.session = None
                 self._set('closed' if self.closing else 'paused', error, notice)
             elif self.state != 'stopping' and state in ('listening', 'working', 'stopping'):
@@ -201,15 +265,8 @@ class BarState:
             self._set('paused', 'failed')
 
 
-def main():
-    # Keep the protocol channel separate from any diagnostics printed by libraries.
-    pipe = os.fdopen(os.dup(1), 'w', encoding='ascii', buffering=1)
-    with open(os.devnull, 'w') as sink:
-        os.dup2(sink.fileno(), 1)
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import tkinter as tk
-    import ctypes
-    from settings import Memory, load_settings, save_settings, changed
+def prepare_process():
+    """Real pixels on every screen, and a taskbar button of its own instead of Python's."""
     try:
         aware = ctypes.windll.user32.SetProcessDpiAwarenessContext
         aware.argtypes = (ctypes.c_void_p,)
@@ -217,12 +274,34 @@ def main():
         aware(ctypes.c_void_p(-4))
     except (OSError, AttributeError):
         pass
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('DSH.Skydive')
+    except (OSError, AttributeError):
+        pass
+
+
+def main():
+    # Keep the protocol channel separate from any diagnostics printed by libraries.
+    pipe = os.fdopen(os.dup(1), 'w', encoding='ascii', buffering=1)
+    with open(os.devnull, 'w') as sink:
+        os.dup2(sink.fileno(), 1)
+    import tkinter as tk
+    # Pillow draws the round shapes; load it while Tk starts, so the bar does not open later because of it.
+    threading.Thread(target=__import__, args=('PIL.ImageTk',), daemon=True).start()
+    from settings import Memory, load_place, load_settings, save_place, save_settings, changed
+    from bar_view import BarView, RADIUS
+    from skin import Skin
+    prepare_process()
     root = tk.Tk()
     root.withdraw()
     root.title('DSH Skydive')
+    try:
+        # the pointer it works with
+        root.iconbitmap(default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pointer.ico'))
+    except tk.TclError:
+        pass
     root.overrideredirect(True)
     root.attributes('-topmost', True)
-    root.configure(bg='#19212e', padx=12, pady=8)
     settings = load_settings()
     memory = Memory()
     try:
@@ -256,19 +335,7 @@ def main():
         return VoiceSession(lambda *args: reports.put((report, args)), cursor=cursor, notes=notes,
                             settings=settings, memory=memory, mic=first is None, first=first)
 
-    labels = {'paused':'待命 · 麦克风关', 'starting':'准备中…', 'listening':'正在听取',
-              'working':'执行中', 'stopping':'正在停止…', 'closed':'已关闭'}
-    issues = {'mic':'麦克风不可用', 'model':'语音模型不可用', 'bridge':'模型服务不可用', 'route':'所选模型不可用',
-               'failed':'启动或执行失败', 'locked':'桌面已锁定', 'release_failed':'已停 · 请手动松开键鼠'}
-    feedback = {'blocked':'未提交 · 请核对口令、会话权限和空输入框', 'draft':'已填入草稿 · 未发送',
-                'requested':'已请求提交 · 请在目标聊天确认', 'partial':'可能只写入部分文字 · 请核对，未重试',
-                'uncertain':'结果未确认 · 请先核对聊天，未重试', 'manual':'已填草稿 · 请手动发送',
-                'unrecognized':'未识别到 AI 聊天框 · 未接管', 'changed':'目标已变 · 已取消接管',
-                'expired':'接管已过期', 'cancelled':'已取消接管', 'halted':'已停止当前任务',
-                'declined':'你没有批准，任务已停止', 'cleared':'已清除屏幕标注', 'remembered':'已记住（只存在本机）',
-                'forgotten':'本机记忆已清空', 'memory_off':'记忆功能已关闭，可在设置中打开', 'mic_failed':'麦克风打不开，仍可打字'}
-    names = {'chatgpt':'ChatGPT', 'claude':'Claude', 'gemini':'Gemini', 'deepseek':'DeepSeek', 'copilot':'Copilot'}
-    shown_prompt = None
+    broken_off = memory.last_task() if settings.memory else None  # from before the bar was closed
 
     def hint():
         """One line under the input: the most urgent thing first."""
@@ -276,53 +343,67 @@ def main():
         if session is not None:
             if session.shot.selecting:
                 remaining = max(0, int(session.selection_due - time.monotonic() + .999))
-                return f'{remaining} 秒内点击目标 AI 聊天框 · 选取期间不执行指令 · Esc 停止', '#ffcf81'
+                return f'{remaining} 秒内点击目标 AI 聊天框 · 选取期间不执行指令 · Esc 停止', 'warn'
             if session.shot.active:
-                return f'接管一次 · {names.get(session.selected_app,"AI")} · 将按需使用真实键鼠 · Esc 停止', '#ffcf81'
+                return f'接管一次 · {AI_NAMES.get(session.selected_app,"AI")} · 将按需使用真实键鼠 · Esc 停止', 'warn'
             if session.yielding and value == 'working':
-                return '你正在操作，已让出 · 停手后自动继续', '#ffcf81'
+                return '你正在操作，已让出 · 停手后自动继续', 'warn'
+            if value == 'working' and session.resume_due:
+                left = max(0, int(session.resume_due - time.monotonic() + .999))
+                return f'模型服务暂时没有回应 · {left} 秒后自动接着做', 'warn'
             if value == 'working':
-                used = f' · 约 {session.tokens / 1000:.1f} 千 token' if session.tokens else ''
-                return f'可随时说话或打字改变方向 · 连按两次 Esc 全部停止{used}', '#b6d7fc'
+                from voice import amount
+                parts = []
+                if session.queue:
+                    parts.append(f'后面还有 {len(session.queue)} 件')
+                if session.leave_after:
+                    parts.append('做完后关闭自己')
+                if session.tokens:
+                    limit = settings.usagePause * 1000
+                    parts.append(f'第 {session.turns} 轮')
+                    parts.append(f'已用 {amount(session.tokens)}' + (f' / {amount(limit)}' if limit else '') + ' token')
+                line = ' · '.join(parts) or '正在开始…'
+                return line + (f'\n{session.brief[:160]}' if session.brief else ''), 'soft'
             if value == 'listening' and session.feedback:
-                return feedback.get(session.feedback, ''), '#b6d7fc'
+                return FEEDBACK.get(session.feedback, ''), 'note'
         if state.notice and value in ('listening', 'paused'):
-            return state.notice['text'], '#ffd3a8'
-        return '打字按回车发送，或开麦说话 · 说「在 DSH 输入…」只填草稿，「发给…」可提交一次', '#b6d7fc'
+            return state.notice['text'], 'warn'
+        if broken_off and session is None and not state.notice:
+            return f'上次没做完：{broken_off[0][:60]}\n说或打「继续」可以接着做', 'note'
+        return '打字按回车发送，或开麦说话\n说「在 DSH 输入…」只填草稿，「发给…」可提交一次', 'soft'
 
     def update_view():
-        nonlocal shown_prompt
         session, value = state.session, state.state
         armed = session is not None and (session.shot.selecting or session.shot.active)
-        takeover.configure(text='取消接管' if armed else '接管一次', bg='#a34d20' if armed else '#344766',
-                           state='normal' if session is not None and value == 'listening' and state.mic_on else 'disabled')
-        halt.configure(state='normal' if value == 'working' else 'disabled')
         on = state.mic_on
-        mic.configure(text='准备中' if value == 'starting' else '静音' if on else '开麦',
-                      state='disabled' if value in ('stopping', 'closed') else 'normal',
-                      bg='#9d3045' if on else '#2453ab')
-        text, tint = hint()
-        info.configure(text=text, fg=tint)
+        view.show_buttons(working=value == 'working', mic_on=on, mic_enabled=value not in ('stopping', 'closed'),
+                          mic_text='准备中' if value == 'starting' else '静音' if on else '开麦', armed=armed,
+                          can_take_over=session is not None and value == 'listening' and on)
+        view.show_hint(*hint())
+        limit = settings.usagePause * 1000
+        view.show_work(value == 'working',
+                       (session.tokens - session._token_mark) / limit if limit and session is not None else 0)
         prompt = session.prompt if session is not None else None
+        question = None
         if prompt:
             left = max(0, int(prompt['due'] - time.monotonic() + .999))
-            ask_text.configure(text=f"需要你确认（{reasons.get(prompt['reason'], '下一步')}）：{prompt['detail'] or '未命名控件'} · {left} 秒后视为取消")
-            if shown_prompt != prompt['id']:
-                shown_prompt = prompt['id']
-                ask_row.grid(row=2, column=0, columnspan=7, sticky='we', pady=(6, 0))
-                root.lift()
-                root.bell()
-        elif shown_prompt:
-            shown_prompt = None
-            ask_row.grid_remove()
+            question = (f"需要你确认（{reasons.get(prompt['reason'], '下一步')}）：{prompt['detail'] or '未命名控件'}"
+                        f" · {left} 秒后视为取消")
+        left = state.leaving(typing=bool(entry.get().strip())) if question is None else None
+        if left is not None:
+            view.show_question(f'都做完了 · {left} 秒后关闭自己', '现在关闭', '先不关', calm=True)
+        elif view.show_question(question):
+            root.lift()
+            root.bell()
+        view.refresh()
+        view.settle(notes.room)
 
     def render(value, error=None):
         nonlocal shutdown_at
         active = value in ('starting', 'listening', 'working')
-        label = labels[value]
-        if value == 'working' and not state.mic_on:
-            label = '执行中 · 麦克风关'
-        status.configure(text=issues.get(error, label), fg='#ffb4a8' if error else '#76e4c4' if active else '#c1cbd8')
+        label = LABELS[value]
+        view.show_status(ISSUES.get(error, label),
+                         'bad' if error else 'busy' if value == 'working' else 'ok' if active else 'idle')
         message = {'state':value, 'error':error, 'notice':state.notice, 'mic':state.mic_on}
         if state.handoff:
             message['handoff'] = state.handoff
@@ -343,12 +424,13 @@ def main():
         session = state.session
         if session is not None and session.prompt:
             session.answer(session.prompt['id'], allowed)
+        elif state.leave == 'done':
+            state.command('close') if allowed else state.stay()
 
-    def send(_event=None):
+    def send():
         text = entry.get()
         if state.send(text):
             entry.delete(0, 'end')
-        return 'break'
 
     def focus_entry():
         root.deiconify()
@@ -365,75 +447,21 @@ def main():
             settings = new
             if state.session is not None:
                 state.session.settings = new  # takes effect from the next step or task
-        SettingsWindow.show(root, settings, save, memory)
+        SettingsWindow.show(root, settings, save, memory, skin)
 
     from guard import REASONS as reasons
     state = BarState(make_voice, render)
-    widget = dict(bg='#19212e', fg='#f0f4f9', font=('Microsoft YaHei UI', 10))
-    title = tk.Label(root, text='DSH Skydive', cursor='fleur', **widget)
-    title.grid(row=0, column=0, padx=(0, 10))
-    status = tk.Label(root, width=17, anchor='w', cursor='fleur', **widget)
-    status.grid(row=0, column=1)
-    button = dict(relief='flat', bd=0, padx=9, pady=4, cursor='hand2', fg='white',
-                  activebackground='#425675', activeforeground='white', disabledforeground='#7f8da3',
-                  font=widget['font'])
-    mic = tk.Button(root, command=state.toggle_mic, takefocus=False, **button)
-    mic.grid(row=0, column=2, padx=(0, 7))
-    halt = tk.Button(root, text='停止', bg='#7c3a2a', command=state.stop_task, takefocus=False, **button)
-    halt.grid(row=0, column=3, padx=(0, 7))
-    takeover = tk.Button(root, text='接管一次', command=state.manual_select, takefocus=False,
-                         bg='#344766', state='disabled', **button)
-    takeover.grid(row=0, column=4, padx=(0, 7))
-    tk.Button(root, text='设置', bg='#313f53', command=open_settings, takefocus=False,
-              **button).grid(row=0, column=5, padx=(0, 7))
-    tk.Button(root, text='关闭', bg='#313f53', command=lambda: state.command('close'), takefocus=False,
-              **button).grid(row=0, column=6)
-    line = tk.Frame(root, bg=widget['bg'])
-    line.grid(row=1, column=0, columnspan=7, sticky='we', pady=(7, 0))
-    line.columnconfigure(0, weight=1)
-    entry = tk.Entry(line, bg='#263246', fg='#ffffff', insertbackground='#ffffff', relief='flat',
-                     font=('Microsoft YaHei UI', 11))
-    entry.grid(row=0, column=0, sticky='we', ipady=5)
-    tk.Button(line, text='发送', bg='#2453ab', command=send, takefocus=False,
-              **button).grid(row=0, column=1, padx=(7, 0))
-    entry.bind('<Return>', send)
-    entry.bind('<KP_Enter>', send)
-    entry.bind('<ButtonPress-1>', lambda _: entry.focus_force())
-    ask_row = tk.Frame(root, bg='#4a3413', padx=9, pady=6)
-    ask_row.columnconfigure(0, weight=1)
-    ask_text = tk.Label(ask_row, bg='#4a3413', fg='#ffe6b8', font=('Microsoft YaHei UI', 10), anchor='w',
-                        justify='left', wraplength=430)
-    ask_text.grid(row=0, column=0, sticky='we')
-    tk.Button(ask_row, text='允许', bg='#2f7d4f', command=lambda: answer(True), takefocus=False,
-              **button).grid(row=0, column=1, padx=7)
-    tk.Button(ask_row, text='取消', bg='#8a3040', command=lambda: answer(False), takefocus=False,
-              **button).grid(row=0, column=2)
-    info = tk.Label(root, bg=widget['bg'], font=('Microsoft YaHei UI', 9), cursor='fleur', anchor='w',
-                    justify='left', wraplength=620)
-    info.grid(row=3, column=0, columnspan=7, sticky='we', pady=(5, 0))
-    note = tk.Label(root, text='开麦或执行任务时会读取屏幕，并把文字和截图发给所选模型 · 连按两次 Esc 全部停止',
-                    bg=widget['bg'], fg='#8fa0b7', font=('Microsoft YaHei UI', 8), cursor='fleur')
-    note.grid(row=4, column=0, columnspan=7, sticky='w')
-    anchor = [0, 0]
-
-    def grab(e):
-        anchor[:] = (e.x_root - root.winfo_x(), e.y_root - root.winfo_y())
-
-    def drag(e):
-        x = max(0, min(e.x_root - anchor[0], root.winfo_screenwidth() - root.winfo_width()))
-        y = max(0, min(e.y_root - anchor[1], root.winfo_screenheight() - root.winfo_height()))
-        root.geometry(f'+{x}+{y}')
-
-    for handle in (title, status, note, info):
-        handle.bind('<ButtonPress-1>', grab)
-        handle.bind('<B1-Motion>', drag)
+    skin = Skin(root)
+    view = BarView(root, skin, mic=state.toggle_mic, stop=state.stop_task, takeover=state.manual_select,
+                   settings=open_settings,
+                   close=lambda: state.command('close'), send=send, answer=answer,
+                   moved=lambda middle, top: save_place(middle=middle, top=top))
+    entry = view.entry
     root.protocol('WM_DELETE_WINDOW', lambda: state.command('close'))
-    status.configure(text=labels['paused'])
+    view.show_status(LABELS['paused'], 'idle')
+    known = load_place()
     update_view()
-    root.update_idletasks()
-    x = max(0, (root.winfo_screenwidth() - root.winfo_reqwidth()) // 2)
-    y = max(0, root.winfo_screenheight() - root.winfo_reqheight() - 100)
-    root.geometry(f'+{x}+{y}')
+    view.place((known['middle'], known['top']) if 'top' in known else None)
 
     keeper = FocusKeeper(focus_probe)
 
@@ -465,14 +493,26 @@ def main():
             update_view()
             root.after(35, tick)
 
+    root.attributes('-alpha', .996)  # a layered window, see Veil
     root.deiconify()
     root.update_idletasks()
+    skin.cut_corners(root, RADIUS)
+    try:
+        skin.add_shadow(root, RADIUS)
+    except Exception:
+        pass  # decoration only
     try:
         from annotations import exclude_from_capture, toplevel_handle
         exclude_from_capture(toplevel_handle(root))  # the model never sees or clicks its own controls
+        import guard
+        from layered import Veil
+        guard.aside = Veil(toplevel_handle(root))
     except Exception:
         pass
     render('paused')
+    if not known['intro']:
+        notes.say(INTRO)
+        save_place(intro=True)
     # Keep PeekNamedPipe's available count consistent with the next raw read.
     reader = os.fdopen(os.dup(0), 'rb', buffering=0)
     threading.Thread(target=read_commands, args=(reader, commands), daemon=True).start()

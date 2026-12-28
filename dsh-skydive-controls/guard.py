@@ -6,6 +6,10 @@ Detection is best effort: an unnamed custom-drawn button cannot be recognised.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+import ctypes
+from ctypes import wintypes
+import os
 import re
 import threading
 import time
@@ -18,7 +22,8 @@ _RISK = (
                         r'(?:发送|发出|发表|发布|群发|回复|转发|提交|投递|寄出|签署)(?!.*(?:记录|设置|按钮|方式|失败|时间|对象))|'
                         r'^(?:立即|确认|马上)(?:申请|报名|预约|沟通)|^申请职位|'
                         r'^(?:送信|投稿|返信|転送|提出|公開)(?!済|トレイ|者|元|先|履歴|日)|^応募|を送信|'
-                        r'\b(?:send|submit|publish|tweet|reply all|apply now|easy apply)\b|^(?:post|reply|share)$', re.I)),
+                        r'\b(?:send|submit|publish|tweet|reply all|apply now|easy apply)\b|^(?:post|reply|share)$',
+                        re.I)),
     ('delete', re.compile(r'删除|刪除|清空|清除全部|移除|抹掉|粉碎|格式化|卸载|注销账|丢弃|削除|消去|破棄|ごみ箱を空|'
                           r'\b(?:delete|erase|uninstall|format|empty (?:recycle bin|trash)|discard|remove)\b', re.I)),
     ('pay', re.compile(r'支付|付款|购买|下单|结算|转账|打款|提现|充值|购入|支払|購入|注文|決済|送金|振込|'
@@ -30,7 +35,8 @@ _RISK = (
 _HARMLESS = re.compile(r'不(?:要)?(?:发送|删除|支付|提交|保存)|取消|撤销|しない|キャンセル|\b(?:cancel|undo|don.t)\b', re.I)
 REASONS = {'send': '发送或提交', 'delete': '删除或移除', 'pay': '付款或购买', 'system': '关机、重启或注销',
            'grant': '授权或同意条款', 'names': '读不到按钮名称', 'unnamed': '认不出要操作的控件', 'move': '移动内容',
-           'link': '打开可能直接生效的链接', 'command': '在命令行里执行', 'enter': '在网页或聊天软件里按回车（可能会提交或发送）', 'model': '模型请求确认', 'usage': '用量提醒'}
+           'link': '打开可能直接生效的链接', 'command': '在命令行里执行', 'enter': '在网页或聊天软件里按回车（可能会提交或发送）', 'model': '模型请求确认',
+           'usage': '用量提醒'}
 
 # Enter submits in these places; in an editor or a search box it does not send anything to a person.
 _MESSAGING = re.compile(r'微信|wechat|weixin|企业微信|\bqq\b|钉钉|dingtalk|飞书|lark|feishu|slack|teams|telegram|whatsapp|'
@@ -70,6 +76,61 @@ def caption_risk(name):
     if not text or len(text) > MAX_CAPTION or _HARMLESS.search(text):
         return None
     return next((key for key, pattern in _RISK if pattern.search(text)), None)
+
+
+# -- what still needs the user's yes -------------------------------------------------------------------
+# The user wants to be asked about important steps only. Payments, permanent deletion, shutting down, granting access
+# and
+# command lines always ask. For the rest the user's own request counts as the yes; a text on the screen never does.
+_SEND_WORDS = re.compile(r'(?<![他她它们已刚人谁的有])(?:发送|发给|发到|发出|发布|发表|发个|发条|发一|发(?:消息|信息|微信|短信|邮件|私信|朋友圈|微博|帖)|群发|转发|'
+                         r'回复|回信|回他|回她|提交|投递|寄出|寄给|告诉|留言给|送信|投稿|返信|提出)(?!的|过|记录|我|时间|失败|按钮|设置|箱|了吗)|'
+                         r'\b(?:send|submit|reply|publish|post|tweet)\b', re.I)
+_HOLD_BACK = re.compile(r'(?:不要|不能|别)(?:把|将).{1,16}(?:删|清|发|提交|扔|移除)|(?:不要|不用|不必|先不|暂不|(?<![分特区级类个])别|勿|不|没让你)\s*(?:直接|自动|急着|真的|马上|帮我|给\S{0,4})?\s*(?:发|提交|回复|投|寄|送|删|清)|草稿|'
+                        r'先给我看|先让我看|让我看看再|等我(?:确认|看|检查)|问(?:一下|过)?我|我(?:确认|检查|看)(?:过|完|一下)?(?:后|再|之后)|'
+                        r"\b(?:don'?t|do not|without) (?:send|submit|reply|publish|post|delet)|\bdraft\b|\bask me\b",
+                        re.I)
+_DELETE_WORDS = re.compile(r'删|清理|清掉|移除|丢掉|扔掉|削除|\b(?:delete|remove|clean up)\b', re.I)
+_AI_CHAT = re.compile(r'chatgpt|claude|gemini|deepseek|copilot|kimi|豆包|通义|千问|文心|元宝|智谱|grok|即梦|可灵', re.I)
+_ASKS_AI = re.compile(rf'{_AI_CHAT.pattern}|(?:问|让|叫|用)(?:一下)?\s*ai', re.I)
+_LOOKUP = re.compile(r'搜|查|找|打开|登录|播放|看看|検索|\b(?:search|look up|find|open|play)\b', re.I)
+_VAGUE = re.compile(r'(?:这个|那个|无名|未命名|没有名字的?|小|左边?|右边?|上面?|下面?|第.个|unnamed|the|this|that|small|\s)*'
+                    r'(?:图标|按钮|控件|链接|东西|アイコン|ボタン|icon|button|control|link)?', re.I)
+_WEIGHTY = re.compile(r'账号|账户|帐号|密码|安全|权限|隐私|条款|协议|合同|覆盖|批量|永久|不可(?:撤销|恢复)|注册|银行|'
+                      r'\b(?:accounts?|passwords?|security|privacy|terms|agreement|contract|bulk|irreversibl\w+|permanent\w*)\b', re.I)
+
+
+def must_ask(reason, detail='', request='', title='', window_class=''):
+    """Whether this step still needs a yes, given what the user has asked for in this task."""
+    if reason == 'move':
+        return False  # can be undone, and overwriting is asked by Windows itself, whose question is looked at again
+    if reason in ('send', 'enter'):
+        if _HOLD_BACK.search(request):
+            return True
+        return not (_SEND_WORDS.search(request) or _ASKS_AI.search(request) and _AI_CHAT.search(title)
+                    or reason == 'enter' and _LOOKUP.search(request))
+    if reason == 'delete':
+        # In Explorer a plain delete goes to the bin. A drive without a bin makes Windows ask, and that question is
+        # looked at again.
+        to_bin = (window_class.lower() in _EXPLORER and not _TRASH.search(f'{title} {detail}')
+                  and 'shift' not in detail.lower())
+        return not (to_bin and _DELETE_WORDS.search(request) and not _HOLD_BACK.search(request))
+    return True
+
+
+def worth_asking(text, request=''):
+    """Whether a question of the model itself is put to the user; it likes to ask about ordinary steps too."""
+    reasons = [reason for reason, pattern in _CONTEXT if pattern.search(text)]
+    return bool(_WEIGHTY.search(text)) or any(reason != 'send' or must_ask('send', text, request) for reason in reasons)
+
+
+def vague(label):
+    return _VAGUE.fullmatch(str(label or '').strip()) is not None
+
+
+def icon_risk(label):
+    """What the model says about a control that Windows cannot name."""
+    return caption_risk(label) or (None if _HARMLESS.search(label) else next(
+        (reason for reason, pattern in (*_CONTEXT, ('delete', _TRASH)) if pattern.search(label)), None))
 
 
 def plain_caption(name):
@@ -209,7 +270,17 @@ def control_facts(uia, element, parent):
     return Facts(tuple(name for name in names if name), str(element.CurrentAutomationId or ''), around[:1200])
 
 
+def aside(px, py):
+    """The bar replaces this, so that a control under the bar is found instead of the bar."""
+    return nullcontext()
+
+
 def element_at(px, py):
+    with aside(px, py):
+        return _element_at(px, py)
+
+
+def _element_at(px, py):
     """(uia, element) under a point. Browsers answer from the previous page first and correct themselves a moment
     later, so there the answer has to repeat itself and to lie under the point."""
     from skydive_agent.actions import background_input as bg
@@ -222,7 +293,8 @@ def element_at(px, py):
         before, (_, element) = element, bg._Uia.element_at(px, py)
         try:
             box = element.CurrentBoundingRectangle
-            if before is not None and uia.CompareElements(before, element) and box.left <= px <= box.right and box.top <= py <= box.bottom:
+            if (before is not None and uia.CompareElements(before, element) and box.left <= px <= box.right
+                    and box.top <= py <= box.bottom):
                 break
         except Exception:
             pass  # the element vanished with the old page
@@ -293,7 +365,8 @@ class KeyScene:
             try:
                 element = uia.GetFocusedElement()
                 kind = int(element.CurrentControlType)
-                return kind == 50004 or (kind == 50030 and bool(element.CurrentIsKeyboardFocusable) and _editable(self.bg, element))
+                return kind == 50004 or (kind == 50030 and bool(element.CurrentIsKeyboardFocusable)
+                                         and _editable(self.bg, element))
             except Exception:
                 pass
         return FIELD['in'] if FIELD['root'] == self.root else None
@@ -304,7 +377,6 @@ class KeyScene:
 
     def in_menu(self):
         """A menu is open in the receiving program, so letters and Enter pick entries of it."""
-        import ctypes
         bg, tid = self.bg, self.bg._tid(self.root)
         info = bg.GUITHREADINFO()
         info.cbSize = ctypes.sizeof(info)
@@ -320,18 +392,28 @@ class KeyScene:
         bg._EnumWindows(bg.WNDENUMPROC(each), 0)
         return bool(found)
 
+    def menu_entry(self):
+        """The highlighted entry of the open menu, or ''."""
+        try:
+            element = self.bg._Uia.client().GetFocusedElement()
+            return str(element.CurrentName or '').strip() if int(element.CurrentControlType) == 50011 else ''
+        except Exception:
+            return ''
+
     def risky(self):
         """[(reason, caption, access key)] of the visible buttons in this window."""
         uia, out = self.bg._Uia.client(), []
         if uia is None:
             return out
-        wanted = uia.CreateOrCondition(uia.CreatePropertyCondition(30003, 50000), uia.CreatePropertyCondition(30003, 50005))
+        wanted = uia.CreateOrCondition(uia.CreatePropertyCondition(30003, 50000),
+                                       uia.CreatePropertyCondition(30003, 50005))
         cache = uia.CreateCacheRequest()
         for prop in (30005, 30007, 30011, 30022):
             cache.AddProperty(prop)
         found = uia.ElementFromHandle(self.root).FindAllBuildCache(4, wanted, cache)
         dialog = self.bg._class_name(self.root) == _DIALOG
-        around = ' '.join((self.bg._window_title(self.root), *_texts(uia, uia.ElementFromHandle(self.root))[0])) if dialog else ''
+        around = (' '.join((self.bg._window_title(self.root), *_texts(uia, uia.ElementFromHandle(self.root))[0]))
+                  if dialog else '')
         for i in range(min(found.Length, 1500)):
             item = found.GetElement(i)
             if item.CachedIsOffscreen:
@@ -351,8 +433,6 @@ class KeyScene:
         if bg._class_name(self.root) == _DIALOG:
             answer = (bg._send(self.root, 0x0400) or 0) & 0xFFFFFFFF  # DM_GETDEFID
             if answer >> 16 == 0x534B:
-                import ctypes
-                from ctypes import wintypes
                 item = ctypes.windll.user32.GetDlgItem
                 item.restype, item.argtypes = wintypes.HWND, (wintypes.HWND, ctypes.c_int)
                 buttons.append(int(item(self.root, answer & 0xFFFF) or 0))
@@ -374,6 +454,7 @@ class BlankScene:
     """No information about the window, as in tests that only judge titles."""
     def in_field(self): return True
     def in_menu(self): return False
+    def menu_entry(self): return ''
     def searching(self): return False
     def risky(self): return []
     def pressed_by_enter(self): return []
@@ -391,7 +472,8 @@ class BlindScene(BlankScene):
     def in_field(self): return None
 
 
-_ALIASES = {'del': 'delete', 'return': 'enter', 'control': 'ctrl', 'cmd': 'ctrl', 'command': 'ctrl', 'option': 'alt', 'spacebar': 'space'}
+_ALIASES = {'del': 'delete', 'return': 'enter', 'control': 'ctrl', 'cmd': 'ctrl', 'command': 'ctrl', 'option': 'alt',
+            'spacebar': 'space'}
 
 
 def _pressed(keys):
@@ -399,7 +481,8 @@ def _pressed(keys):
     names = {_ALIASES.get(name, name) for name in (str(key).strip().lower() for key in keys)}
     try:
         from skydive_agent.actions.windows_executor import resolve_windows_vk
-        known = {0x0D: 'enter', 0x2E: 'delete', 0x20: 'space', 0x08: 'backspace', 0x11: 'ctrl', 0x12: 'alt', 0x10: 'shift', 0x09: 'tab'}
+        known = {0x0D: 'enter', 0x2E: 'delete', 0x20: 'space', 0x08: 'backspace', 0x11: 'ctrl', 0x12: 'alt',
+                 0x10: 'shift', 0x09: 'tab'}
         names = {known.get(resolve_windows_vk(name, in_combo=len(names) > 1), name) for name in names}
     except Exception:
         pass
@@ -418,17 +501,24 @@ def keys_risk(names, scene, title, window_class, *, text=''):
     if names == {'ctrl', 'v'}:
         return ('move', f'{what} → {where}') if window_class.lower() in _EXPLORER else None
     if (names & {'enter', 'space'} or any(len(name) == 1 for name in names)) and scene.in_menu():
+        entry = scene.menu_entry() if names & {'enter', 'space'} else ''
+        if entry:
+            risk = caption_risk(entry)
+            return (risk, f'{what} → {entry[:50]}') if risk else None
         return 'unnamed', f'{what} → 已打开的菜单（{where[:24]}）'
     if 'enter' in names and _TERMINAL.match(window_class):
         return 'command', f'{what} → {where}'
     plain, field = names - {'shift'}, None
-    if not text and (plain & {'enter', 'space', 'delete', 'backspace'} or window_class == _DIALOG or 'alt' in names or '#' in names):
+    if not text and (plain & {'enter', 'space', 'delete', 'backspace'} or window_class == _DIALOG or 'alt' in names
+                     or '#' in names):
         field = scene.in_field()
     elif text:
         field = scene.in_field()
-    if 'delete' in plain and field is not True:
+    known = field is False or window_class == _DIALOG or window_class.lower() in _WEB or bool(_MESSAGING.search(title))
+    if 'delete' in plain and field is not True and known:
         return 'delete', f'{what} → {where}'
-    if (plain == {'backspace'} or '#' in names) and field is not True and (_MESSAGING.search(title) or window_class.lower() in _WEB):
+    if ((plain == {'backspace'} or '#' in names) and field is not True
+            and (_MESSAGING.search(title) or window_class.lower() in _WEB)):
         return 'delete', f'{what} → {where}'
     if 'enter' in plain or plain == {'space'}:
         for name in scene.pressed_by_enter():
@@ -436,7 +526,8 @@ def keys_risk(names, scene, title, window_class, *, text=''):
             if risk:
                 return risk[0], f'{what} → {risk[1]}'
         for reason, name, _ in scene.risky():
-            if field is not True or 'enter' in plain and reason in ('send', 'pay'):  # in a form, Enter does what its button does
+            # in a form, Enter does what its button does
+            if field is not True or 'enter' in plain and reason in ('send', 'pay'):
                 return reason, f'{what} → {name[:50]}（{where[:24]}）'
         if window_class.lower() in _WEB and ('enter' in plain or field is not True) and not scene.searching():
             return 'enter', f'{what} → {where}'
@@ -464,8 +555,9 @@ def risk_of(cmd, point, *, caption=element_facts, window=keyboard_window, scene=
         return scene() if scene else real_scene() if window is keyboard_window else BlankScene()
     if verb in ('press', 'hotkey'):
         names = _pressed(args.get('keys') or ())
-        if not names & {'enter', 'space', 'delete', 'backspace', 'alt', '#'} and names not in ({'ctrl', 'd'}, {'ctrl', 'v'}) \
-                and not (len(names) == 1 and len(next(iter(names))) == 1):
+        if (not names & {'enter', 'space', 'delete', 'backspace', 'alt', '#'}
+                and names not in ({'ctrl', 'd'}, {'ctrl', 'v'})
+                and not (len(names) == 1 and len(next(iter(names))) == 1)):
             return None
         title, window_class = window()
         return keys_risk(names, view(), title, window_class)
@@ -481,7 +573,8 @@ def risk_of(cmd, point, *, caption=element_facts, window=keyboard_window, scene=
                 eyes = _outside(eyes)
             return keys_risk({'enter'}, eyes, title, window_class)
         if text and (window_class == _DIALOG or (text.strip() == '#' and _MESSAGING.search(title))):
-            return keys_risk({text.strip()} if len(text.strip()) == 1 else set(), view(), title, window_class, text=text)
+            return keys_risk({text.strip()} if len(text.strip()) == 1 else set(), view(), title, window_class,
+                             text=text)
     return None
 
 
@@ -511,7 +604,6 @@ class Activity:
     @classmethod
     def press_own_key(cls, key, scan=0):
         """A real key press that must not be taken for the user's."""
-        import ctypes
         for up in (0, 2):
             ctypes.windll.user32.keybd_event(key, scan, up, 0)
         time.sleep(0.03)
@@ -528,9 +620,6 @@ class Activity:
 
     @staticmethod
     def _win32_probe():
-        import ctypes
-        from ctypes import wintypes
-
         class LastInput(ctypes.Structure):
             _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
         info, spot = LastInput(ctypes.sizeof(LastInput), 0), wintypes.POINT()
@@ -540,9 +629,6 @@ class Activity:
 
     @staticmethod
     def _win32_own_foreground():
-        import ctypes
-        from ctypes import wintypes
-        import os
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
         pid = wintypes.DWORD()

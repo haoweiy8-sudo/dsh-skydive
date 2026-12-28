@@ -7,29 +7,32 @@ The model at the top is pure geometry so its timing can be tested without a GUI.
 from __future__ import annotations
 
 from bisect import bisect_right
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass
 import math
 from queue import Empty, SimpleQueue
 import threading
 import time
 
+from layered import Sprite, pointer_picture, ring_picture
 
-# Palette: the pointer is unmistakably blue, with a light edge for dark targets.
-POINTER_FILL = '#2388ff'
-POINTER_EDGE = '#f2f8ff'
-POINTER_SHADE = '#071a35'
-POINTER_GLOSS = '#9fd3ff'
+POINTER_SIZE, RING_SIZE = .7, .8  # the user wants them small
+
+
+# The pointer itself is drawn by layered.py: unmistakably blue, with a white edge for dark targets.
 TRAIL_BRIGHT = '#5ab8ff'
 TRAIL_DIM = '#1d5ec7'
-RING_BRIGHT = '#cfeaff'
+RING_BRIGHT = '#4aa8ff'
 RING_DIM = '#1a6fe6'
 
 # Chroma key for Tk's fully transparent pixels. None of the drawing colours use it.
 CHROMA = '#010203'
 FRAME_MS = 16
 TRAIL_LINGER = 0.22
-
-_ARROW = ((0, 0), (0, 29), (7, 23), (12, 35), (18, 32), (13, 21), (22, 21))
+PRESS_S = 0.16  # the pointer shrinks for a moment when it clicks
+PRESS_STEPS = 4
+RINGS = 3  # click rings on the screen at the same time
 
 
 def _mix(first, second, amount):
@@ -59,6 +62,7 @@ class CursorFrame:
     trail_width: float = 0.0
     trail_color: str = TRAIL_BRIGHT
     pulses: tuple[HitPulse, ...] = ()
+    press: float = 0.0
 
 
 HIDDEN = CursorFrame()
@@ -189,8 +193,7 @@ class CursorModel:
                     trail_width = 4.2 - 2.4 * fade
                     trail_color = _mix(TRAIL_BRIGHT, TRAIL_DIM, fade)
 
-        pulses = []
-        alive = []
+        pulses, alive, press = [], [], 0.0
         for pulse in self._pulses:
             age = at - pulse['start']
             if age < 0:
@@ -201,13 +204,15 @@ class CursorModel:
                 continue
             alive.append(pulse)
             u = age / pulse['duration']
+            if age < PRESS_S and not pulse['kind'].startswith('scroll_'):
+                press = max(press, math.sin(math.pi * age / PRESS_S))
             radius = pulse['r0'] + (pulse['r1'] - pulse['r0']) * (1 - (1 - u) ** 2)
             pulses.append(HitPulse(x=pulse['x'], y=pulse['y'], radius=radius,
                                    width=max(0.8, pulse['width'] * (1.0 - u) + 0.6),
                                    color=_mix(RING_BRIGHT, RING_DIM, u), kind=pulse['kind'], progress=u))
         self._pulses = alive
         return CursorFrame(visible=True, x=position[0], y=position[1], trail=trail,
-                           trail_width=trail_width, trail_color=trail_color, pulses=tuple(pulses))
+                           trail_width=trail_width, trail_color=trail_color, pulses=tuple(pulses), press=press)
 
 
 class NullCursor:
@@ -225,7 +230,6 @@ class NullCursor:
 def _virtual_bounds(root):
     """Physical virtual-desktop bounds, falling back to Tk's primary screen."""
     try:
-        import ctypes
         user32 = ctypes.windll.user32
         bounds = tuple(int(user32.GetSystemMetrics(index)) for index in (76, 77, 78, 79))
         if bounds[2] > 0 and bounds[3] > 0:
@@ -237,8 +241,6 @@ def _virtual_bounds(root):
 
 def _make_click_through(hwnd):
     """Exclude the pointer window from hit testing, activation and the taskbar."""
-    import ctypes
-    from ctypes import wintypes
     user32 = ctypes.windll.user32
     get = user32.GetWindowLongPtrW
     put = user32.SetWindowLongPtrW
@@ -257,16 +259,49 @@ def _make_click_through(hwnd):
     return (get(hwnd, gwl_exstyle) & wanted) == wanted
 
 
+def toplevel_handle(window):
+    """Tk's ``winfo_id`` is its child window. Windows applies activation and hit testing to the real one around it."""
+    get = ctypes.windll.user32.GetAncestor
+    get.argtypes = (wintypes.HWND, wintypes.UINT)
+    get.restype = wintypes.HWND
+    child = int(window.winfo_id())
+    return int(get(child, 2) or child)  # GA_ROOT
+
+
+def transparent_layer(root, origin, size, alpha=1):
+    """A hidden window over the whole desktop with an empty canvas; the user's mouse goes through it.
+
+    Returns (window, canvas, handle), or None for the handle when Windows refuses the click-through style.
+    """
+    import tkinter as tk
+    window = tk.Toplevel(root)
+    window.withdraw()
+    window.overrideredirect(True)
+    window.configure(bg=CHROMA)
+    window.attributes('-topmost', True)
+    window.attributes('-transparentcolor', CHROMA)
+    if alpha < 1:
+        window.attributes('-alpha', alpha)
+    width, height = size
+    window.geometry(f'{width}x{height}+{origin[0]}+{origin[1]}')
+    canvas = tk.Canvas(window, width=width, height=height, bg=CHROMA, highlightthickness=0, bd=0, takefocus=0)
+    canvas.pack(fill='both', expand=True)
+    window.update_idletasks()
+    hwnd = toplevel_handle(window)
+    if not _make_click_through(int(window.winfo_id())) or not _make_click_through(hwnd):
+        window.destroy()
+        hwnd = None
+    return window, canvas, hwnd
+
+
 class CursorOverlay:
-    """Thread-safe producer facade for one transparent Tk pointer window.
+    """Thread-safe producer facade for the pointer, its click rings and the trail of a drag.
 
     Public methods are safe to call from voice worker threads. They only enqueue
     intents; the Tk main thread owns every widget call in ``_pump``.
     """
 
     def __init__(self, root, *, clock=time.monotonic, frame_ms=FRAME_MS):
-        import ctypes
-        from ctypes import wintypes
         import tkinter as tk
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
@@ -281,41 +316,35 @@ class CursorOverlay:
         self._owner = threading.get_ident()
         self._closed = False
         self._suspended = False
-        self._shown = False
+        self._shown = self._trail_shown = False
         self.failure = None
+        try:
+            self._scale = max(1.0, user32.GetDpiForSystem() / 96)
+        except (AttributeError, OSError):
+            self._scale = 1.0
+        self._heads = [pointer_picture(self._scale * POINTER_SIZE, 1 - .13 * step / (PRESS_STEPS - 1))
+                       for step in range(PRESS_STEPS)]
+        self._ring_pictures = {}
         self.model = CursorModel()
         bounds = _virtual_bounds(root)
         self.origin = bounds[:2]
         width, height = bounds[2:]
         self._width, self._height = width, height
 
-        window = self.window = tk.Toplevel(root)
-        window.withdraw()
-        window.overrideredirect(True)
-        window.configure(bg=CHROMA)
-        window.attributes('-topmost', True)
-        window.attributes('-transparentcolor', CHROMA)
-        window.geometry(f'{width}x{height}+{self.origin[0]}+{self.origin[1]}')
-        self.canvas = tk.Canvas(window, width=width, height=height, bg=CHROMA,
-                                highlightthickness=0, bd=0, takefocus=0)
-        self.canvas.pack(fill='both', expand=True)
-        window.update_idletasks()
-        # Tk's winfo_id is its child window. Windows applies activation and
-        # hit-testing rules to the real top-level wrapper around it.
-        child = int(window.winfo_id())
-        get_ancestor = user32.GetAncestor
-        get_ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
-        get_ancestor.restype = wintypes.HWND
-        self._hwnd = int(get_ancestor(child, 2) or child)  # GA_ROOT
-        if not _make_click_through(child) or not _make_click_through(self._hwnd):
-            window.destroy()
+        self.window, self.canvas, self._trail_hwnd = transparent_layer(root, self.origin, (width, height))
+        window = self.window
+        if self._trail_hwnd is None:
             raise OSError('transparent pointer window is unavailable')
         # Merely constructing a withdrawn Toplevel can make Tk its foreground
         # window. Give that focus straight back so listening still leaves the
         # user's editor/chat focused, exactly like the background input itself.
-        if previous_foreground and user32.GetForegroundWindow() == self._hwnd \
-                and previous_foreground != self._hwnd:
+        if previous_foreground and user32.GetForegroundWindow() == self._trail_hwnd \
+                and previous_foreground != self._trail_hwnd:
             user32.SetForegroundWindow(previous_foreground)
+        self.rings = [Sprite() for _ in range(RINGS)]
+        self.pointer = Sprite()
+        self._hwnd = self.pointer.hwnd
+        window.bind('<Destroy>', lambda event: self._close_sprites() if event.widget is window else None)
         window.after(frame_ms, self._pump)
 
     # -- producer side (voice worker / Tk thread) ----------------------------------------
@@ -347,19 +376,27 @@ class CursorOverlay:
         self._put(('__resume__',))
 
     # -- consumer side (Tk thread only) ---------------------------------------------------
-    def _hide_window(self):
-        if self._shown:
-            self.canvas.delete('all')
-            self.window.withdraw()
-            self._shown = False
+    def _close_sprites(self):
+        for sprite in (self.pointer, *self.rings):
+            sprite.close()
 
-    def _show_window(self):
-        if not self._shown:
+    def _hide_window(self):
+        for sprite in (self.pointer, *self.rings):
+            sprite.hide()
+        self._show_trail(False)
+        self._shown = False
+
+    def _show_trail(self, wanted):
+        """The window of the trail covers the whole desktop, so it is there only while something is dragged."""
+        if wanted and not self._trail_shown:
             # Tk owns the window's mapped state. deiconify maps it again without
             # activating it because WS_EX_NOACTIVATE was applied while withdrawn.
             self.window.deiconify()
-            _make_click_through(self._hwnd)
-            self._shown = True
+            _make_click_through(self._trail_hwnd)
+        elif self._trail_shown and not wanted:
+            self.canvas.delete('all')
+            self.window.withdraw()
+        self._trail_shown = wanted
 
     def _pump(self):
         if self._closed:
@@ -391,37 +428,37 @@ class CursorOverlay:
             if self._suspended or not frame.visible:
                 self._hide_window()
             else:
-                self._show_window()
                 self._render(frame)
+                self._shown = True
             self.window.after(self._frame_ms, self._pump)
-        except self._tk.TclError as exc:
+        except (self._tk.TclError, OSError) as exc:
             self.failure = exc
             self._closed = True
+            self._close_sprites()
+
+    def _ring(self, pulse):
+        """The picture of a ring; a few steps are enough for the eye and are drawn only once."""
+        step = round(pulse.progress * 14)
+        key = (pulse.kind == 'right_click', step)
+        if key not in self._ring_pictures:
+            self._ring_pictures[key] = ring_picture(pulse.radius, pulse.width, pulse.color,
+                                                    max(0.0, 1 - step / 14) ** .7, self._scale * RING_SIZE)
+        return self._ring_pictures[key]
 
     def _render(self, frame):
-        canvas = self.canvas
-        canvas.delete('all')
-        ox, oy = self.origin
-        if len(frame.trail) >= 2:
-            coords = []
-            for x, y in frame.trail:
-                coords.extend((x - ox, y - oy))
-            canvas.create_line(*coords, fill=frame.trail_color, width=frame.trail_width,
+        trail = len(frame.trail) >= 2
+        if trail:
+            canvas, (ox, oy) = self.canvas, self.origin
+            canvas.delete('all')
+            coords = [value for x, y in frame.trail for value in (x - ox, y - oy)]
+            canvas.create_line(*coords, fill=frame.trail_color, width=frame.trail_width * self._scale,
                                capstyle='round', joinstyle='round')
-        for pulse in frame.pulses:
-            x, y, radius = pulse.x - ox, pulse.y - oy, pulse.radius
-            canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
-                               outline=pulse.color, width=pulse.width)
-        x, y = frame.x - ox, frame.y - oy
-        shadow = []
-        for dx, dy in _ARROW:
-            shadow.extend((x + dx + 2.0, y + dy + 2.2))
-        canvas.create_polygon(*shadow, fill=POINTER_SHADE, outline=POINTER_SHADE,
-                              width=2.5, joinstyle='round')
-        points = []
-        for dx, dy in _ARROW:
-            points.extend((x + dx, y + dy))
-        canvas.create_polygon(*points, fill=POINTER_FILL, outline=POINTER_EDGE,
-                              width=1.5, joinstyle='round')
-        canvas.create_line(x + 3.0, y + 4.6, x + 3.0, y + 22.0,
-                           fill=POINTER_GLOSS, width=1.2, capstyle='round')
+        self._show_trail(trail)
+        newest = frame.pulses[-RINGS:]
+        for sprite, pulse in zip(self.rings, newest):
+            picture = self._ring(pulse)
+            sprite.place(picture, pulse.x - picture.width / 2, pulse.y - picture.height / 2)
+        for sprite in self.rings[len(newest):]:
+            sprite.hide()
+        picture, tip_x, tip_y = self._heads[round(frame.press * (PRESS_STEPS - 1))]
+        self.pointer.place(picture, frame.x - tip_x, frame.y - tip_y)

@@ -51,7 +51,7 @@ def parse_hotkey(text):
 ACTION_SPEEDS = ('deliberate', 'balanced', 'fast')
 MODEL_SPEEDS = ('standard', 'fast')
 # Extra pause before each on-screen action, and how long the screen may settle afterwards.
-PACE = {'deliberate': (0.55, 500), 'balanced': (0.12, 180), 'fast': (0.0, 90)}
+PACE = {'deliberate': (0.55, 500), 'balanced': (0.12, 220), 'fast': (0.0, 120)}
 
 
 @dataclass(frozen=True)
@@ -66,9 +66,11 @@ class Settings:
     yieldToUser: bool = True
     early: bool = True
     keepFocus: bool = True  # typing stays in the bar while a task runs
-    usagePause: int = 500  # thousand tokens per task before asking; 0 disables the reminder
-    noteText: str = '#ffffff'  # on-screen reply/label colours, changeable by asking
-    noteBg: str = '#1d2b44'
+    usagePause: int = 200_000  # thousand tokens before a task stops and asks; 0 means no limit
+    promptBook: bool = True  # write briefs and prompts the way of the user's handbook
+    autoClose: bool = False  # the bar closes itself when everything is done
+    noteText: str = '#14181f'  # on-screen reply/label colours, changeable by asking
+    noteBg: str = '#ffffff'
 
     @property
     def pace(self):
@@ -99,7 +101,7 @@ def _valid(name, value):
     if name in ('noteText', 'noteBg'):
         return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value) is not None
     if name == 'usagePause':
-        return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100_000
+        return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000
     return isinstance(value, bool)
 
 
@@ -152,6 +154,21 @@ def save_settings(settings: Settings):
     _write(home() / 'settings.json', asdict(settings))
 
 
+def load_place():
+    """What the bar remembers about itself: {'middle': x, 'top': y, 'intro': True}, whatever of it is known."""
+    raw = _read(home() / 'bar.json')
+    raw = raw if isinstance(raw, dict) else {}
+    place = {key: raw[key] for key in ('middle', 'top') if type(raw.get(key)) is int and 0 <= raw[key] <= 20_000}
+    return {**(place if len(place) == 2 else {}), 'intro': raw.get('intro') is True}
+
+
+def save_place(**values):
+    try:
+        _write(home() / 'bar.json', {**load_place(), **values})
+    except OSError:
+        pass  # it opens at the usual place next time
+
+
 REMEMBER = re.compile(r'^(?:请|帮我|麻烦)*(?:记住|记一下|remember(?: that)?)[\s:：,，]*(?P<fact>.{2,200})$', re.I | re.S)
 FORGET = re.compile(r'^(?:请|帮我|麻烦)*(?:(?:重置|清空|清除|忘掉|删除)(?:你的|所有|全部|这些)*记忆|忘掉(?:所有|全部|一切)'
                     r'|(?:please )?(?:reset|clear|forget)(?: all| your| my)* memor(?:y|ies))[\s。.!！]*$', re.I)
@@ -201,10 +218,33 @@ class Memory:
 
     def reset(self):
         with self._lock:
-            try:
-                self.path.unlink()
-            except FileNotFoundError:
-                pass
+            for path in (self.path, self.task_path):
+                path.unlink(missing_ok=True)
+
+    # -- the task that is not finished yet --
+    @property
+    def task_path(self):
+        return self.path.with_name('task.json')
+
+    def keep_task(self, goal, brief, notes):
+        with self._lock:
+            _write(self.task_path, {'time': time.time(), 'goal': str(goal)[:1500], 'brief': brief,
+                                    'notes': list(notes)})
+
+    def drop_task(self):
+        with self._lock:
+            self.task_path.unlink(missing_ok=True)
+
+    def last_task(self, days=7):
+        """(goal, notes, brief) of a task that was broken off in the last days, or None."""
+        raw = _read(self.task_path)
+        if not isinstance(raw, dict) or not isinstance(raw.get('goal'), str) or not raw['goal'].strip() \
+                or not isinstance(raw.get('time'), (int, float)) or not 0 <= time.time() - raw['time'] < days * 86400:
+            return None
+        notes = raw.get('notes') if isinstance(raw.get('notes'), list) else []
+        brief = raw.get('brief')
+        return (raw['goal'][:1500], [n[:330] for n in notes if isinstance(n, str)][-60:],
+                brief[:600] if isinstance(brief, str) else '')
 
     def digest(self):
         facts, tasks = self._load()
