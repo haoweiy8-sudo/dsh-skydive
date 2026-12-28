@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bar import FocusKeeper
-from guard import Facts, caption_risk, facts_risk, link_risk, risk_of
+from guard import Facts, caption_risk, facts_risk, link_risk, must_ask, risk_of
 from screens import BUTTON, FakeScreen
 from settings import Settings
 import targets
@@ -292,6 +292,16 @@ class SafeRuntimeTests(TargetRuntimeTests):
                                       ('登录一下', '授权', 'grant')):
             self.screen.items, self.session.goal = [Control(name, '', BUTTON, 100, 100)], request
             self.assertEqual(await self.refused(f'click 100 100 "{name}"\n'), reason, request)
+
+    async def test_emptying_the_recycle_bin_always_asks(self):
+        self.screen.open = [(1, 'ごみ箱')]
+        for request in ('清空回收站', '把回收站里的文件都删掉'):
+            for name in ('清空回收站', 'ごみ箱を空にする', 'Empty Recycle Bin'):
+                self.screen.items, self.session.goal = [Control(name, '', BUTTON, 100, 100)], request
+                self.assertEqual(await self.refused(f'click 100 100 "{name}"\n'), 'delete', (request, name))
+        # deleting a file there is for good, unlike in an ordinary folder
+        self.assertTrue(must_ask('delete', '报告.txt', '删掉报告', 'ごみ箱', 'CabinetWClass'))
+        self.assertFalse(must_ask('delete', '报告.txt', '删掉报告', '下载', 'CabinetWClass'))
 
     async def test_an_icon_without_a_name_is_pressed_when_the_model_says_what_it_does(self):
         self.screen.items = [Control('', '', BUTTON, 100, 100), Control('保存', '', BUTTON, 300, 100)]

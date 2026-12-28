@@ -148,8 +148,9 @@ class GoOnTests(SessionBase):
         self.open(mic=False, first='整理桌面文件')
         await self.until(lambda: self.goals)
         self.session.set_brief('目标：按月份分类；完成标准：桌面没有散文件')
-        self.session.note('1 到 40 个', 'progress'), self.session.note('1 到 80 个',
-                'progress'), self.session.note('发票在 D 盘')
+        self.session.note('1 到 40 个', 'progress')
+        self.session.note('1 到 80 个', 'progress')
+        self.session.note('发票在 D 盘')
         self.session.stop()
         await asyncio.wait_for(self.worker, 2)
         self.engine._unfinished = None  # a new process knows nothing
