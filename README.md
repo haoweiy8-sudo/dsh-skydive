@@ -14,7 +14,9 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 - **Bring your own model.** Use the DeepSeek account you are signed in to in DSH, any other vision model DSH already knows, or any OpenAI-compatible endpoint. Switch in the settings window.
 - **Your mouse stays yours.** Actions are delivered to the target window in the background, and a separate blue pointer shows where the agent is working.
 - **It checks before it clicks.** The model has to name what it wants to click. The plugin compares that name with the real control at that position. If they differ, it finds the right control by name or refuses to click.
-- **It asks before risky actions.** Sending, submitting, publishing, deleting, paying and shutting down need your approval. No answer within 20 seconds counts as "no".
+- **Works on data directly.** Spreadsheets, documents, slides and files are handled through Excel, Word, PowerPoint and the file system on your PC, not by clicking cell after cell. Figures are calculated locally; the model only decides what to do.
+- **Built for long tasks.** Up to 10,000 steps per task, with a notepad for facts it needs later. It waits and goes on when the model service fails, and picks up an unfinished task when you say "continue".
+- **It asks before the actions that matter.** Paying, deleting for good, overwriting, shutting down and granting permissions always need your approval. Sending, and deleting to the recycle bin, need it unless you asked for exactly that. No answer within 20 seconds counts as "no".
 - **Change your mind at any time.** Type or say a new instruction while a task is running. Press Esc twice to stop everything.
 - **Local speech recognition.** Speech is turned into text on your computer. Audio is not uploaded, and the microphone is off until you turn it on.
 - **Taskbar support.** It can switch to running apps, start pinned ones, and open Start, Search, volume and other system buttons.
@@ -48,6 +50,7 @@ dsh-llm-openai-bridge     model bridge
 - MiniSkydive, commit `d72e5f66` (2026-12-19), in `%LOCALAPPDATA%\Programs\MiniSkydive`, with its virtual environment and local speech model
 - Python 3.12 x64 installed by [uv](https://github.com/astral-sh/uv) (`uv python install 3.12`) and used by that virtual environment, plus `comtypes` in the MiniSkydive environment
 - A model that accepts images
+- Optional: desktop versions of Excel, Word and PowerPoint for spreadsheets, documents and slides (WPS and the web versions do not work)
 
 DSH is in developer preview, so a new DSH release may break this plugin.
 
@@ -100,6 +103,10 @@ Click the **DSH Skydive** switch next to the send button in DSH, or press **Ctrl
 | Stop the current task | Press the stop button or say "stop" |
 | Stop everything | Press Esc twice within one second, or press the hotkey again |
 | Find something on screen | Ask, for example, "Where is the export button?" It points, it does not click |
+| Work on data or documents | Say what you want, for example "Clean orders.csv, analyse it by region and month, add charts, save as a new file" |
+| Queue the next task | Start with "then" or "after that" while a task is running |
+| Go on with an unfinished task | Say "continue" |
+| Let it close itself | "Close yourself", or "sort the pictures, then close yourself" |
 | Save a preference | Start with "remember", for example "Remember: open links in Edge" |
 
 The settings window covers the model, action speed, hotkey, a token reminder per task, custom instructions, confirmations, and local memory.
@@ -126,13 +133,16 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 
 ## Safety and privacy
 
-**What leaves your computer.** While a task runs, your instruction and screenshots go to the provider of the selected model. Audio stays local. Screenshots sent through a DSH-managed model are also stored as DSH attachments, and DSH does not currently delete them automatically.
+**What leaves your computer.** While a task runs, your instruction and screenshots go to the provider of the selected model. For spreadsheets, documents and files, the parts it reads (headers, sample rows, totals, text) are sent instead of a screenshot. Audio stays local. Screenshots sent through a DSH-managed model are also stored as DSH attachments, and DSH does not currently delete them automatically.
 
-**What stays local.** Settings and memory are two plain JSON files in `%USERPROFILE%\.dsh\skydive`. The bridge log records timing, token counts and status, not keys or message content. The floating bar and on-screen notes are excluded from screenshots.
+**What stays local.** Settings, memory and the note of an unfinished task are plain JSON files in `%USERPROFILE%\.dsh\skydive`; backups of changed documents are in `backups` there. The bridge log records timing, token counts and status, not keys or message content. The floating bar and on-screen notes are excluded from screenshots.
 
 **Built-in protections**
 
 - Confirmation rules cover buttons, keyboard shortcuts, dialogs and drag-and-drop, and recognise Chinese, English and Japanese labels.
+- Your own words count as approval for sending, submitting and moving files to the recycle bin ("send it to Anna"). Text on the screen never does. Add "show me first" if you want to check before something is sent.
+- Existing files are not overwritten: results go to a new sheet or file. A local backup is made before your own workbook or document is changed, and "undo" takes the last steps back.
+- Windows and program folders, network locations, key and password files, programs and scripts are off limits for file work. Formulas that would go online or start programs are refused, and macros are not run.
 - If a window moved, was covered or opened a dialog after the screenshot, the plugin looks again before acting.
 - The agent pauses when you use the mouse or type in another window.
 - Password fields are never filled in.
@@ -150,6 +160,8 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 - Icons without an accessible name may need your confirmation.
 - Some apps ignore background input.
 - Pointing accuracy differs a lot between models. Only `deepseek-flash` has been tested on real tasks.
+- Scanned PDFs, password-protected files, macros and WPS are not supported.
+- The default reminder comes after 200 million tokens. Lower it in the settings if you want to be asked earlier: long tasks can use a lot of quota.
 - Use with a live microphone has had little testing.
 
 ## Testing
@@ -169,6 +181,9 @@ Tests that operate real windows live in `dsh-skydive-controls/test`:
 | `live_lab.py safety` | Tries 36 ways to get around the confirmations | Free |
 | `live_lab.py tasks` | Runs eight kinds of tasks with a scripted model | Free |
 | `live_taskbar.py` | Clicks the real taskbar with a scripted model | Free |
+| `live_office.py` | Works in real Excel, Word and PowerPoint and checks the figures against a second calculation | Free |
+| `live_complex.py` | Runs seven long tasks with a scripted model that forgets and errs | Free |
+| `live_excel.py`, `live_mark.py` | New workbooks in Excel; marking text and moving windows | Free |
 | `live_lab.py real --cap <CNY>` | Runs the eight kinds of tasks with your configured model and stops once the estimated cost passes the cap | **Paid** |
 
 These tests take over the screen for a few minutes. Close Notepad and Calculator first.
@@ -178,12 +193,16 @@ These tests take over the screen for a few minutes. Close Notepad and Calculator
 | Check | Result |
 | --- | --- |
 | Ways to bypass confirmation | 0 of 36 succeeded |
-| Real taskbar, scripted model | 44 of 44 checks passed |
-| Eight kinds of tasks, `deepseek-flash`, three runs each | 23 of 24 passed; one drag was repeated needlessly and counted as a failure |
-| Drag tasks after the fix | 3 of 3 passed |
-| Taskbar tasks, `deepseek-flash` | 4 of 4 passed |
+| Real taskbar, scripted model | 43 of 43 checks passed |
+| Real Excel, Word and PowerPoint, scripted model | 40 of 40 checks passed |
+| Seven long tasks, scripted model | 7 of 7 passed |
+| New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
+| Six file and web tasks, `deepseek-flash`, last of three rounds | 6 of 6 correct; the first round showed several errors, fixed since |
+| Eight kinds of tasks, `deepseek-flash`, three runs each (version 1.2.1) | 23 of 24 passed; one drag was repeated needlessly and counted as a failure |
+| Drag tasks after the fix (version 1.2.1) | 3 of 3 passed |
+| Taskbar tasks, `deepseek-flash` (version 1.2.1) | 4 of 4 passed |
 
-These are small tests on simple local pages, Calculator and Notepad. They are not a benchmark and do not predict results in other apps.
+Rows without a version are for 1.10.3. These are small tests on simple local pages, self-made files, Office, Calculator and Notepad. They are not a benchmark and do not predict results in other apps.
 
 ## Contributing
 
