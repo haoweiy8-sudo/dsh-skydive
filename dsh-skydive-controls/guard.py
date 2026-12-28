@@ -79,9 +79,9 @@ def caption_risk(name):
 
 
 # -- what still needs the user's yes -------------------------------------------------------------------
-# The user wants to be asked about important steps only. Payments, permanent deletion, shutting down, granting access
-# and
-# command lines always ask. For the rest the user's own request counts as the yes; a text on the screen never does.
+# The user wants to be asked about important steps only. Payments, permanent deletion, shutting down, granting
+# access and command lines always ask. For the rest the user's own request counts as the yes; a text on the screen
+# never does.
 _SEND_WORDS = re.compile(r'(?<![他她它们已刚人谁的有])(?:发送|发给|发到|发出|发布|发表|发个|发条|发一|发(?:消息|信息|微信|短信|邮件|私信|朋友圈|微博|帖)|群发|转发|'
                          r'回复|回信|回他|回她|提交|投递|寄出|寄给|告诉|留言给|送信|投稿|返信|提出)(?!的|过|记录|我|时间|失败|按钮|设置|箱|了吗)|'
                          r'\b(?:send|submit|reply|publish|post|tweet)\b', re.I)

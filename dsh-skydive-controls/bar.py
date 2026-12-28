@@ -339,8 +339,10 @@ def main():
 
     def hint():
         """One line under the input: the most urgent thing first."""
+        nonlocal broken_off
         session, value = state.session, state.state
         if session is not None:
+            broken_off = None  # taken up again, or something else came first
             if session.shot.selecting:
                 remaining = max(0, int(session.selection_due - time.monotonic() + .999))
                 return f'{remaining} 秒内点击目标 AI 聊天框 · 选取期间不执行指令 · Esc 停止', 'warn'
