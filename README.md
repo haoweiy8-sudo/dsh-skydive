@@ -16,6 +16,10 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 - **It checks before it clicks.** The model has to name what it wants to click. The plugin compares that name with the real control at that position. If they differ, it finds the right control by name or refuses to click.
 - **Works on data directly.** Spreadsheets, documents, slides and files are handled through Excel, Word, PowerPoint and the file system on your PC, not by clicking cell after cell. Figures are calculated locally; the model only decides what to do.
 - **Reads real reports.** It recognises title rows, units, up to four header rows, merged cells and subtotals, leaves subtotals out of the sums and points out the ones that do not add up. It can calculate over several sheets, rank within groups, split a table into files and fill in your own form.
+- **Does the books.** It reconciles bank and ledger, also one payment against several entries, matches names that are spelled differently, compares plan and actual, explains why a figure rose or fell, forecasts and finds odd entries. What is only likely is marked as such.
+- **Reads invoices and photos of tables** with the text recognition of Windows, on your computer. Amounts in digits, in words, and net plus tax are held against each other. Only invoices that agree are marked as checked; the others are marked for you to compare.
+- **Works on documents of others.** Tracked changes, comments and a comparison of two versions in Word; your company's Word and PowerPoint templates; tables and charts from Excel that can be brought up to date in one sentence, with the old figures left in the text pointed out.
+- **Does it again next month.** Say "save this as a flow called monthly report" (in Chinese for now), then run it with the new file. A flow runs on your PC without calling a model.
 - **Says so when it cannot do something.** A step with an option it does not know is refused before anything is changed. Queries and summaries are worked out in two ways and compared.
 - **Built for long tasks.** Up to 10,000 steps per task, with a notepad for facts it needs later. It waits and goes on when the model service fails, and picks up an unfinished task when you say "continue".
 - **It asks before the actions that matter.** Paying, deleting for good, overwriting, shutting down and granting permissions always need your approval. Sending, and deleting to the recycle bin, need it unless you asked for exactly that. No answer within 20 seconds counts as "no".
@@ -107,6 +111,8 @@ Click the **DSH Skydive** switch next to the send button in DSH, or press **Ctrl
 | Find something on screen | Ask, for example, "Where is the export button?" It points, it does not click |
 | Work on data or documents | Say what you want, for example "Clean orders.csv, analyse it by region and month, add charts, save as a new file" |
 | Ask about a report | "Top three products per region with their share", "split this by department into files", "fill in the form on my desktop with these rows" |
+| Reconcile, read invoices | "Reconcile the sheet 银行 with 账簿", "make a list of the invoices in the folder 发票" |
+| Repeat a job with new data | 「把刚才的操作存成流程，叫月报」, later 「用 4月.xlsx 跑月报」 (these two phrases are Chinese only) |
 | Queue the next task | Start with "then" or "after that" while a task is running |
 | Go on with an unfinished task | Say "continue" |
 | Let it close itself | "Close yourself", or "sort the pictures, then close yourself" |
@@ -163,8 +169,10 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 - Icons without an accessible name may need your confirmation.
 - Some apps ignore background input.
 - Pointing accuracy differs a lot between models. Only `deepseek-flash` has been tested on real tasks.
-- Scanned PDFs, password-protected files, macros and WPS are not supported. Neither are tracked changes and comments in Word, company templates in PowerPoint, and matching names that are only similar.
-- The steps that are new in 1.20.0-beta.1 have been tested with scripted steps, not yet with a real model.
+- Password-protected files, macros, WPS and e-mail (Outlook) are not supported.
+- Text recognition needs the Chinese and English language packs of Windows. Small, blurred or tilted scans are mostly marked for checking instead of being read; names and numbers on them may be wrong. Compare with the original before you pay anything.
+- A flow repeats the same steps. Sentences and figures that were typed by hand are not renewed; they are listed after each run.
+- The steps that are new in 1.20.0 have been tested with scripted steps, not yet with a real model.
 - The default reminder comes after 200 million tokens. Lower it in the settings if you want to be asked earlier: long tasks can use a lot of quota.
 - Use with a live microphone has had little testing.
 
@@ -187,6 +195,8 @@ Tests that operate real windows live in `dsh-skydive-controls/test`:
 | `live_taskbar.py` | Clicks the real taskbar with a scripted model | Free |
 | `live_office.py` | Works in real Excel, Word and PowerPoint and checks the figures against a second calculation | Free |
 | `live_reshape.py` | Works on reports, joins, forms and 60,000 rows in real Excel and checks the figures against a second calculation | Free |
+| `live_acceptance.py` | Thirty office tasks in real Excel, Word and PowerPoint, every figure checked against a second calculation | Free |
+| `live_accounts.py`, `live_documents.py`, `live_flows.py` | Books; documents of others; invoices, pictures and flows | Free |
 | `live_complex.py` | Runs seven long tasks with a scripted model that forgets and errs | Free |
 | `live_excel.py`, `live_mark.py` | New workbooks in Excel; marking text and moving windows | Free |
 | `live_lab.py real --cap <CNY>` | Runs the eight kinds of tasks with your configured model and stops once the estimated cost passes the cap | **Paid** |
@@ -199,8 +209,11 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | --- | --- |
 | Ways to bypass confirmation | 0 of 36 succeeded |
 | Real taskbar, scripted model | 43 of 43 checks passed |
-| Real Excel, Word and PowerPoint, scripted steps (version 1.20.0-beta.1) | 40 of 40 checks passed |
-| Reports, joins, forms and 60,000 rows in real Excel, scripted steps (version 1.20.0-beta.1) | 51 of 51 checks passed |
+| Thirty office tasks, scripted steps (version 1.20.0) | 30 of 30 right; the first run had 4 failures, 3 of them without any notice, fixed since |
+| 25 made-up invoices as pictures in five qualities (version 1.20.0) | 8 checked automatically and right, 17 marked for checking, 0 wrong without a mark |
+| Real Excel, Word and PowerPoint, scripted steps (version 1.20.0) | 40 of 40 checks passed |
+| Reports, joins, forms and 60,000 rows, scripted steps (version 1.20.0) | 51 of 51 checks passed |
+| Books; documents of others; invoices, pictures and flows (version 1.20.0) | 34 of 34; 42 of 42; 25 of 25 checks passed |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
 | Six file and web tasks, `deepseek-flash`, last of three rounds | 6 of 6 correct; the first round showed several errors, fixed since |
