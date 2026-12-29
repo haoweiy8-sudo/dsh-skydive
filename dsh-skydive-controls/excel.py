@@ -11,10 +11,13 @@ from pathlib import Path
 import re
 import time
 
+import accounts
+import billing
 import com
 from com import OfficeError, rgb, tint
 import graphs
 import reports
+import scanning
 import reshape
 import tables
 from tables import DataError, blank, is_number, show, truthy
@@ -134,7 +137,7 @@ def heading(summary, share=False):
     return f'{words}的' + (values.removesuffix('合计') + '占比' if share else values)
 
 
-class Excel(reshape.Reshaping):
+class Excel(reshape.Reshaping, accounts.Accounting, billing.Billing):
     """What one task does in Excel. `permit(reason, detail)` asks the user; `words` is what the user has asked for."""
 
     def __init__(self, permit=lambda reason, detail: None, words=lambda: '', home=None, allowed=None, outputs=None):
@@ -578,7 +581,7 @@ class Excel(reshape.Reshaping):
             self._step = []
         app, settings = None, {}
         try:
-            if name not in ('new', 'open', 'import', 'combine', 'undo'):
+            if name not in ('new', 'open', 'import', 'combine', 'invoices', 'undo'):
                 self.attach(args.get('book'))
                 app = self.app
                 if app.Interactive and not app.Ready:
@@ -622,7 +625,7 @@ class Excel(reshape.Reshaping):
 
     def op_open(self, args):
         path = self.allowed(args.get('path') or args.get('file') or args.get('text') or '', reading=True)
-        if path.suffix.lower() in ('.csv', '.tsv', '.txt'):
+        if path.suffix.lower() in ('.csv', '.tsv', '.txt', '.pdf') or path.suffix.lower() in scanning.PICTURES:
             return self.op_import(args)
         if path.suffix.lower() not in ('.xlsx', '.xlsm', '.xls', '.xlsb', '.ods'):
             raise OfficeError(f'{path.name} is no spreadsheet')
@@ -662,6 +665,8 @@ class Excel(reshape.Reshaping):
                           tables.parse_text(str(args['text'])))
         else:
             path = self.allowed(args.get('path') or args.get('file') or '', reading=True)
+            if path.suffix.lower() == '.pdf' or path.suffix.lower() in scanning.PICTURES:
+                return self._picture_table(path, args)
             stamp = str(path).lower(), Outputs._stamp(path)
             known = self.imported.get(stamp)
             if known and not (args.get('new') or args.get('sheet') or args.get('name') or args.get('again')):
@@ -1553,6 +1558,8 @@ class Excel(reshape.Reshaping):
         _, right = self.list_of(spec, book)
         looks_right = dict(self.formats)
         _, left = self.list_of({**args, 'sheet': mine}, book)
+        if truthy(args.get('fuzzy')):
+            right = self._same_names(left, right, args)
         names, rows, facts = tables.join(left, right, args.get('on'), args.get('right_on'),
                                          args.get('take') or args.get('columns'),
                                          str(args.get('keep') or 'left').lower())
@@ -2918,7 +2925,9 @@ def draw_graph(shapes, graph, kind, boxes, left, top, scale=1.0, directed=None):
     return len(graph.edges)
 
 
-ALIASES = {'info': 'look', 'inspect': 'look', 'profile': 'look', 'describe': 'look', 'overview': 'look',
+ALIASES = {'invoice': 'invoices', 'receipts': 'invoices', 'ocr': 'import', 'scan': 'import', 'reconciliation': 'reconcile', 'match_accounts': 'reconcile', 'fuzzy': 'match', 'similar': 'match', 'names': 'match', 'predict': 'forecast',
+           'variance': 'budget', 'plan': 'budget', 'contribution': 'reasons', 'explain': 'reasons', 'drivers': 'reasons', 'anomaly': 'anomalies',
+           'outliers': 'anomalies', 'audit': 'anomalies', 'info': 'look', 'inspect': 'look', 'profile': 'look', 'describe': 'look', 'overview': 'look',
            'search': 'find', 'set': 'write', 'fill': 'write', 'add_column': 'column', 'formula': 'column',
            'calculate': 'calc',
            'evaluate': 'calc', 'groupby': 'summary', 'group': 'summary', 'aggregate': 'summary', 'summarize': 'summary',

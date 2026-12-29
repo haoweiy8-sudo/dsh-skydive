@@ -99,12 +99,28 @@ _WEIGHTY = re.compile(r'账号|账户|帐号|密码|安全|权限|隐私|条款|
                       r'\b(?:accounts?|passwords?|security|privacy|terms|agreement|contract|bulk|irreversibl\w+|permanent\w*)\b', re.I)
 
 
+# "删除。" alone names nothing, and may be a misheard word; "发送了。" and "发了吗" tell or ask something and want nothing.
+_BARE = re.compile(r'(?:请|帮我|麻烦|你|快|把|将|给我|它|这个?|那个?|这些|那些|吧|了|掉|一下|啊|呀|呢|嗯|好的?|都|全部?|除|\W)*')
+_TOLD = re.compile(r'(?:发送|发出|发布|发表|提交|回复|投递|转发|寄出|发)(?:过|完|好|成功|出去)*了(?:吗|没有?|么)?[\s。.!！?？~～]*$|(?:是否|有没有|是不是|怎么|为什么|什么时候)\S{0,6}(?:发|提交|回复|投)')
+
+
+def _names_nothing(request):
+    """Whether a request says "delete" and not what."""
+    return _BARE.fullmatch(_DELETE_WORDS.sub('', request)) is not None
+
+
+def _only_told(request):
+    """Whether sending is only spoken of, in every part of the request."""
+    parts = [p for p in re.split(r'[，,；;。.!！?？\n]+', request) if _SEND_WORDS.search(p)]
+    return bool(parts) and all(_TOLD.search(p) for p in parts)
+
+
 def must_ask(reason, detail='', request='', title='', window_class=''):
     """Whether this step still needs a yes, given what the user has asked for in this task."""
     if reason == 'move':
         return False  # can be undone, and overwriting is asked by Windows itself, whose question is looked at again
     if reason in ('send', 'enter'):
-        if _HOLD_BACK.search(request):
+        if _HOLD_BACK.search(request) or reason == 'send' and _only_told(request):
             return True
         return not (_SEND_WORDS.search(request) or _ASKS_AI.search(request) and _AI_CHAT.search(title)
                     or reason == 'enter' and _LOOKUP.search(request))
@@ -113,7 +129,7 @@ def must_ask(reason, detail='', request='', title='', window_class=''):
         # looked at again.
         to_bin = (window_class.lower() in _EXPLORER and not _TRASH.search(f'{title} {detail}')
                   and 'shift' not in detail.lower())
-        return not (to_bin and _DELETE_WORDS.search(request) and not _HOLD_BACK.search(request))
+        return not (to_bin and _DELETE_WORDS.search(request) and not _names_nothing(request) and not _HOLD_BACK.search(request))
     return True
 
 

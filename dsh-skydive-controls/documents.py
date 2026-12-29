@@ -4,6 +4,7 @@ Like excel.py: everything runs in the program the user sees, macros stay off, an
 what changes a document the user had can be undone.
 """
 from datetime import datetime
+import json
 from pathlib import Path
 import re
 import shutil
@@ -16,9 +17,10 @@ from com import OfficeError, rgb, tint
 import excel
 from excel import FONT, HEAD, INK, RULE, SERIES, SOFT, free_name
 import graphs
+import revising
 import slidechart
 import tables
-from tables import DataError, blank, is_number, show
+from tables import DataError, blank, is_number, show, truthy
 
 STYLES = {'title': -63, 1: -2, 2: -3, 3: -4, 4: -5, 'bullet': -49, 'number': -50, 'text': -1, 'quote': -1}
 BACK = 3500  # characters handed to the model
@@ -138,7 +140,7 @@ class Office:
         self.permit, self.words, self.home, self.allowed, self.sheets = (permit, words, home,
                 allowed or (lambda path, **kw: Path(path)), sheets)
         self.app = self.file = None
-        self.made, self.saved, self.steps = set(), set(), []
+        self.made, self.saved, self.steps, self.notes = set(), set(), [], []
 
     def _open_ones(self):
         out, seen = [], set()
@@ -191,7 +193,11 @@ class Office:
     def do(self, args):
         _, step = com.step_of(self, args, ALIASES)
         try:
+            self.notes, self.drawn = [], []
             told = step(args)
+            if self.drawn:  # more than one workbook may be open: say which one the figures are from
+                told += '\nFigures taken from: ' + ', '.join(dict.fromkeys(self.drawn))
+            told += ''.join(f'\nNOTE: {n}' for n in dict.fromkeys(self.notes))[:1500]
             return told + self.sheets.notes_told() if self.sheets else told
         except (OfficeError, com.Declined):
             raise
@@ -203,6 +209,9 @@ class Office:
             raise
         finally:
             self.app = None
+            if _BUSY:
+                _BUSY.clear()
+                threading.Thread(target=clear_desks, daemon=True).start()
 
     def _before(self, item):
         """A copy of the user's file as it was, once per task."""
@@ -255,6 +264,7 @@ class Office:
                 raise OfficeError('There is no Excel to take a chart from')
             try:
                 book = self.sheets.attach(value.get('book'))
+                self.drawn.append(f'the chart in {book.Name}')
                 return self.sheets.pictures(book, value['chart'] if isinstance(value['chart'], str) else None,
                                             folder=folder)[0]
             finally:
@@ -280,6 +290,8 @@ class Office:
         given = value.get('table')
         if isinstance(given, str):
             given = {'range': given} if re.search(r'[A-Za-z]+\d+:', given) else {'sheet': given}
+        if isinstance(given, dict) and given.get('file'):
+            return self.from_file(given)
         if isinstance(given, dict) and (given.get('sheet') or given.get('range')):
             if self.sheets is None:
                 raise OfficeError('There is no Excel to take a table from')
@@ -322,11 +334,30 @@ def when_free(work, seconds=8, error='raise'):
 DESK = 'skydive-word-'
 
 
+_BUSY, _OURS = set(), set()  # working copies that a step still needs, and all that this program made
+
+
+def new_desk():
+    """A folder for working copies. ``clear_desks`` leaves it alone until the step is over."""
+    desk = Path(tempfile.mkdtemp(prefix=DESK))
+    _BUSY.add(desk)
+    _OURS.add(desk)
+    return desk
+
+
+def _forsaken(desk):
+    """Whether nobody works in this folder: not this program, and no other one within the last hour."""
+    try:
+        return desk not in _BUSY and (desk in _OURS or time.time() - desk.stat().st_mtime > 3600)
+    except OSError:
+        return False
+
+
 def clear_desks(seconds=300):
     """Remove the working copies, also those of an earlier run: Word holds the last ones for a while, and they show what is in the documents."""
     end = time.monotonic() + seconds
     while True:
-        left = [p for p in Path(tempfile.gettempdir()).glob(DESK + '*') if p.is_dir()]
+        left = [p for p in Path(tempfile.gettempdir()).glob(DESK + '*') if p.is_dir() and _forsaken(p)]
         for folder in left:
             shutil.rmtree(folder, ignore_errors=True)
         if not any(p.exists() for p in left) or time.monotonic() > end:
@@ -353,7 +384,7 @@ def is_figure(value):
             and re.fullmatch(r'[-+(]?[￥¥$€]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|万|亿|元)?\)?', value.strip()) is not None)
 
 
-class Word(Office):
+class Word(Office, revising.Revising):
     program, window, view, name, endings = ('Word.Application', 'OpusApp', '_WwG', 'Word document',
                                             ('.docx', '.doc', '.rtf', '.txt'))
 
@@ -462,25 +493,37 @@ class Word(Office):
     def op_new(self, args):
         """A document from Markdown or blocks."""
         content = blocks_of(args.get('text') or args.get('content') or args.get('blocks') or [])
-        self.program_ready()
-        doc = self.app.Documents.Add()
+        hole = template = None
+        if args.get('template'):
+            doc, template, hole = self._from_template(args)
+        else:
+            self.program_ready()
+            doc = self.app.Documents.Add()
         self.file = str(doc.FullName)
         self.made.add(self.file)
         look = str(args.get('style') or '').lower()
-        self._styles(doc, 'official' if look in ('official', '公文') else 'plain', args.get('font'))
+        if not template:
+            self._styles(doc, 'official' if look in ('official', '公文') else 'plain', args.get('font'))
         if args.get('title'):
             content.insert(0, ('title', str(args['title'])))
         # one "# ..." above "## ..." is the title
         elif (content and content[0][0] == 1 and sum(k == 1 for k, _ in content) == 1
               and any(k == 2 for k, _ in content)):
             content = [('title', content[0][1])] + [((k - 1) if isinstance(k, int) else k, v) for k, v in content[1:]]
-        told = self._add(doc, content) if content else 'nothing in it yet'
+        if hole and content:  # written at the end, then moved to where the template wants it
+            start = int(self._end(doc).Start)
+            told = self._add(doc, content)
+            self._shift(doc, start, int(self._place(doc, hole).Paragraphs(1).Range.Start))
+            line = self._place(doc, hole).Paragraphs(1).Range
+            line.Delete() if str(line.Text).strip('\r ') == hole else self._swap(doc, hole, '')
+        else:
+            told = self._add(doc, content) if content else 'nothing in it yet'
         if args.get('toc') and not any(k == 'toc' for k, _ in content):
             self._toc(doc, after_title=bool(content and content[0][0] == 'title'))
         self._contents(doc)
-        if args.get('numbers', True) is not False and content:
+        if args.get('numbers', True) is not False and content and not template:
             doc.Sections(1).Footers(1).PageNumbers.Add(1)
-        text = (f'New document "{doc.Name}": {told}, {doc.ComputeStatistics(2)} pages'
+        text = (f'New document "{doc.Name}"{f" on the template {template.name}" if template else ""}: {told}, {doc.ComputeStatistics(2)} pages'
                 + wrong_claims([str(v) for k, v in content if isinstance(v, str)],
                                [v['table'] for k, v in content
                                 if k == 'table' and isinstance(v, dict) and isinstance(v.get('table'), list)]))
@@ -553,7 +596,9 @@ class Word(Office):
             if kind in STYLES:
                 self._paragraph(doc, here, kind, str(value), first=listed != kind)
             elif kind == 'table':
-                self._table(doc, here, self.table_of(value), value.get('caption') or value.get('title'))
+                made, source = self._table(doc, here, self.table_of(value), value.get('caption') or value.get('title')), self.source_of(value.get('table'))
+                if source:
+                    made.Descr = revising.MARK + source
             elif kind in ('picture', 'chart', 'relation'):
                 with tempfile.TemporaryDirectory(prefix='skydive-') as folder:
                     if kind == 'relation':
@@ -576,6 +621,8 @@ class Word(Office):
                 shape.AlternativeText = str(value.get('caption')
                                             or (value.get('chart') if isinstance(value.get('chart'), str) else '')
                                             or '')
+                if isinstance(value.get('chart'), str) and self.sheets and self.sheets.book:
+                    shape.Title = revising.MARK + json.dumps({'book': Path(self.sheets.book).name, 'chart': value['chart']}, ensure_ascii=False)
                 if value.get('caption'):
                     self._caption(doc, shape.Range, value['caption'])
             elif kind == 'toc':
@@ -655,6 +702,7 @@ class Word(Office):
                     table.Cell(r, c + 1).Range.ParagraphFormat.Alignment = 2
         table.AutoFitBehavior(1)
         table.AutoFitBehavior(2)
+        return table
 
     def _caption(self, doc, after, text):
         after.InsertParagraphAfter()
@@ -679,7 +727,9 @@ class Word(Office):
         if not content:
             raise OfficeError('Give the "text" to add')
         self._before(doc)
-        spot = None
+        spot, track = None, truthy(args.get('track'))
+        if track and (args.get('after') or args.get('under')):
+            raise OfficeError('With "track" text can only be added at the end. To put it elsewhere, replace a sentence by itself and the new text')
         if args.get('after') or args.get('under'):
             wanted, level, found = tables.fold(str(args.get('after') or args.get('under'))), 10, False
             for n in range(1, doc.Paragraphs.Count + 1):
@@ -692,23 +742,28 @@ class Word(Office):
                     level, found = here, True
             if not found:
                 raise OfficeError(f'No heading contains "{args.get("after") or args.get("under")}". See them with {{"op":"look"}}')
-        with self._record(doc, 'Skydive 添加内容'):
+        with self._record(doc, 'Skydive 添加内容'), self._tracked(doc, track):
             if spot is None:
                 told = self._add(doc, content)
             else:  # written at the end, then moved to its place with its looks
                 start = int(self._end(doc).Start)
                 told = self._add(doc, content)
-                doc.Content.InsertParagraphAfter()
-                end = int(doc.Paragraphs(doc.Paragraphs.Count).Range.Start)
-                doc.Range(spot, spot).FormattedText = doc.Range(start, end).FormattedText
-                moved = end - start
-                if int(doc.Content.End) - 1 > start + moved:
-                    doc.Range(start + moved, int(doc.Content.End) - 1).Delete()
-                last = doc.Paragraphs(doc.Paragraphs.Count).Range
-                last.ListFormat.RemoveNumbers()
-                last.Style = doc.Styles(-1)
+                self._shift(doc, start, spot)
             self._contents(doc)
-        return f'Added to "{doc.Name}": {told}'
+        return f'Added to "{doc.Name}": {told}' + (', as tracked changes' if track else '')
+
+    @staticmethod
+    def _shift(doc, start, spot):
+        """Move everything from `start` to the end before the place `spot`, with its looks."""
+        doc.Content.InsertParagraphAfter()
+        end = int(doc.Paragraphs(doc.Paragraphs.Count).Range.Start)
+        doc.Range(spot, spot).FormattedText = doc.Range(start, end).FormattedText
+        moved = end - start
+        if int(doc.Content.End) - 1 > start + moved:
+            doc.Range(start + moved, int(doc.Content.End) - 1).Delete()
+        last = doc.Paragraphs(doc.Paragraphs.Count).Range
+        last.ListFormat.RemoveNumbers()
+        last.Style = doc.Styles(-1)
 
     def _record(self, doc, name):
         """Everything inside is one step for ctrl+z and for "undo"."""
@@ -731,16 +786,16 @@ class Word(Office):
         doc = self.attach(args.get('file'))
         self._before(doc)
         told = []
-        with self._record(doc, 'Skydive 替换'):
+        with self._record(doc, 'Skydive 替换'), self._tracked(doc, truthy(args.get('track'))):
             for old, new in (pairs.items() if isinstance(pairs, dict) else pairs):
                 if not str(old):
                     raise OfficeError('Say what to replace: "find":"old","with":"new"')
                 told.append(f'"{old}" {self._swap(doc, str(old), str("" if new is None else new))}×')
-        return 'Replaced: ' + ', '.join(told)
+        return 'Replaced: ' + ', '.join(told) + (', as tracked changes' if truthy(args.get('track')) else '')
 
     @staticmethod
     def _swap(doc, old, new):
-        count = 0
+        count, marked = 0, int(doc.Revisions.Count) > 0 or bool(doc.TrackRevisions)
         for story in range(1, 12):
             try:
                 area = doc.StoryRanges(story)
@@ -756,6 +811,9 @@ class Word(Office):
                     find.Text, find.Forward, find.Wrap, find.MatchCase, find.MatchWildcards = (old.replace('^', '^^'),
                             True, 0, True, False)
                     while find.Execute() and count < 20000:
+                        if marked and any(int(spot.Revisions(i).Type) == 2 for i in range(1, int(spot.Revisions.Count) + 1)):
+                            spot.Collapse(0)  # deleted already, only not accepted yet
+                            continue
                         spot.Text = new
                         spot.Collapse(0)
                         count += 1
@@ -773,7 +831,7 @@ class Word(Office):
             raise OfficeError(f'The document has {doc.Tables.Count} tables')
         table, told = doc.Tables(at), []
         self._before(doc)
-        with self._record(doc, 'Skydive 填写表格'):
+        with self._record(doc, 'Skydive 填写表格'), self._tracked(doc, truthy(args.get('track'))):
             for spot, value in (args.get('cells') or {}).items():
                 match = re.fullmatch(r'([A-Za-z])(\d+)', str(spot))
                 row, col = ((int(match[2]), ord(match[1].upper()) - 64) if match
@@ -811,42 +869,43 @@ class Word(Office):
                           '.pdf' if str(args.get('as') or '').lower().strip('.') == 'pdf' else '.docx')
         self.program_ready()
         # Word leaves its lock files where it saves: not among the user's files
-        made, unknown, desk = [], set(), Path(tempfile.mkdtemp(prefix=DESK))
+        made, unknown, desk = [], set(), new_desk()
         for _, item in self._open_ones():
             if str(item.FullName).lower() == str(template).lower() and not item.Saved:
                 raise OfficeError(f'{template.name} is open and has changes that are not saved. Save it first')
         # opening the file itself would give the document the user has open, and close it at the end
         copy = desk / f'template{template.suffix}'
         shutil.copyfile(template, copy)
-        for row in body:
-            com.check()
-            values = {n: tidy_text(v) for n, v in zip(names, row)}
-            doc = self._open(copy, reading=True, hidden=True)
-            try:
-                text = ''.join(str(doc.StoryRanges(s).Text or '') for s in range(1, 12) if _has_story(doc, s))
-                for mark in dict.fromkeys(re.findall(r'\{\{\s*([^{}\r]+?)\s*\}\}', text)):
-                    name = next((n for n in names if tables.fold(n) == tables.fold(mark)), None)
-                    if name is None:
-                        unknown.add(mark)
-                        continue
-                    for form in dict.fromkeys(re.findall(r'\{\{\s*' + re.escape(mark) + r'\s*\}\}', text)):
-                        self._swap(doc, form, values[name])
-                title = re.sub(r'\{\{?\s*([^{}]+?)\s*\}?\}',
-                               lambda m: values.get(next((n for n in names if tables.fold(n) == tables.fold(m[1])), ''),
-                                                    m[1]), naming)
-                path = free_name(goal / (re.sub(r'[\x00-\x1f<>:"/\\|?*]', '_', title).strip(' .')[:120] + ending
-                                         or f'{len(made) + 1}{ending}'))
-                doc.ExportAsFixedFormat(str(path),
-                                        17) if ending == '.pdf' else doc.SaveAs2(str(desk / f'{len(made) + 1}.docx'),
-                        16)
-            finally:
-                doc.Close(0)
-            if ending != '.pdf':
-                doc = None
-                when_free(lambda: shutil.copyfile(desk / f'{len(made) + 1}.docx', path))
-            made.append(path.name)
-        doc = None
-        threading.Thread(target=clear_desks, daemon=True).start()
+        try:
+            for row in body:
+                com.check()
+                values = {n: tidy_text(v) for n, v in zip(names, row)}
+                doc = self._open(copy, reading=True, hidden=True)
+                try:
+                    text = ''.join(str(doc.StoryRanges(s).Text or '') for s in range(1, 12) if _has_story(doc, s))
+                    for mark in dict.fromkeys(re.findall(r'\{\{\s*([^{}\r]+?)\s*\}\}', text)):
+                        name = next((n for n in names if tables.fold(n) == tables.fold(mark)), None)
+                        if name is None:
+                            unknown.add(mark)
+                            continue
+                        for form in dict.fromkeys(re.findall(r'\{\{\s*' + re.escape(mark) + r'\s*\}\}', text)):
+                            self._swap(doc, form, values[name])
+                    title = re.sub(r'\{\{?\s*([^{}]+?)\s*\}?\}',
+                                   lambda m: values.get(next((n for n in names if tables.fold(n) == tables.fold(m[1])), ''),
+                                                        m[1]), naming)
+                    path = free_name(goal / (re.sub(r'[\x00-\x1f<>:"/\\|?*]', '_', title).strip(' .')[:120] + ending
+                                             or f'{len(made) + 1}{ending}'))
+                    doc.ExportAsFixedFormat(str(path),
+                                            17) if ending == '.pdf' else doc.SaveAs2(str(desk / f'{len(made) + 1}.docx'),
+                            16)
+                finally:
+                    doc.Close(0)
+                if ending != '.pdf':
+                    doc = None
+                    when_free(lambda: shutil.copyfile(desk / f'{len(made) + 1}.docx', path))
+                made.append(path.name)
+        finally:
+            doc = None
         return (f'Made {len(made)} documents in {goal}: ' + ', '.join(made[:8]) + (' …' if len(made) > 8 else '')
                 + (f'. No column for: {", ".join(sorted(unknown))}' if unknown else ''))
 
@@ -879,11 +938,16 @@ _SLIDE_PARTS = ('title', 'subtitle', 'bullets', 'points', 'text', 'table', 'char
 _FAREWELL = re.compile(r'(?:谢谢|感谢|敬请|多谢|thank|q\s*&\s*a|ありがとう|ご清聴)', re.I)
 
 
-class Slides(Office):
+class Slides(Office, revising.Decks):
     program, window, view, name, endings = ('PowerPoint.Application', 'PPTFrameClass', 'mdiClass', 'presentation',
                                             ('.pptx', '.ppt'))
     WIDE, HIGH, EDGE = 960.0, 540.0, 48.0
     blank = None  # an empty presentation as bytes, for charts
+    shelf = None  # copies of presentations for undo
+
+    def __init__(self, *given, **named):
+        super().__init__(*given, **named)
+        self.designs, self.warned = set(), []  # presentations made here on the user's own template
 
     @staticmethod
     def _item(view):
@@ -956,6 +1020,8 @@ class Slides(Office):
     def op_new(self, args):
         """A presentation from a list of slides."""
         slides = self._slides(args)
+        if args.get('template'):
+            return self._new_on_template(args, slides)
         app = self.program_ready()
         deck = app.Presentations.Add(True)
         deck.PageSetup.SlideWidth, deck.PageSetup.SlideHeight = self.WIDE, self.HIGH
@@ -976,6 +1042,15 @@ class Slides(Office):
         if args.get('path'):
             text += '. ' + self.op_save({'path': args['path']})
         return text
+
+    def _new_on_template(self, args, slides):
+        deck, path = self._from_template(args['template'])
+        if args.get('title'):
+            self._look_of(deck)
+            self._their_cover(deck, str(args['title']), str(args.get('subtitle') or ''), 1, section=False)
+        told = self._fill(deck, slides)
+        text = f'New presentation "{deck.Name}" on the template {path.name} with {deck.Slides.Count} slides{told}'
+        return text + ('. ' + self.op_save({'path': args['path']}) if args.get('path') else '')
 
     def op_add(self, args):
         slides = self._slides(args)
@@ -1052,7 +1127,7 @@ class Slides(Office):
                     and slide.Shapes(i).Name == slide.Shapes.Title.Name):
                 slide.Shapes(i).Delete()
 
-    def _text(self, slide, text, x, y, w, h, size, bold=False, ink=INK, anchor=1, align=1, name=None):
+    def _text(self, slide, text, x, y, w, h, size, bold=False, ink=None, anchor=1, align=1, name=None):
         box = slide.Shapes.AddTextbox(1, x, y, w, h)
         if name:
             box.Name = name
@@ -1062,14 +1137,16 @@ class Slides(Office):
         box.Height = h
         frame.TextRange.Text = text
         frame.TextRange.Font.Size, frame.TextRange.Font.Bold, frame.TextRange.Font.Fill.ForeColor.RGB = (size, bold,
-                rgb(ink))
+                rgb(ink or self.ink))
         frame.TextRange.ParagraphFormat.Alignment = align
         return box
 
     def _fill(self, deck, slides, at=None):
-        words, own = [], self.file in self.made
+        words, own = [], self.file in self.made and self.file not in self.designs
+        self._look_of(deck)
         for n, item in enumerate(slides):
             com.check()
+            item, sources = self._resolved(item)
             place = (at + n) if at else deck.Slides.Count + 1
             if isinstance(item.get('section'), str):
                 item = {**item, 'title': item.get('title') or item['section'], 'cover': True}
@@ -1083,11 +1160,13 @@ class Slides(Office):
                          or place > deck.Slides.Count and n == len(slides) - 1):
                 item = {**item, 'cover': True}
             if item.get('cover') or str(item.get('layout') or '').lower() in ('cover', 'section', '封面', '章节'):
-                slide = self._cover(deck, str(item.get('title') or ''),
-                                    str(item.get('subtitle') or item.get('text') or ''), place)
+                given = str(item.get('title') or ''), str(item.get('subtitle') or item.get('text') or ''), place
+                slide = self._cover(deck, *given) if own else self._their_cover(deck, *given, section=place > 1)
             else:
                 words += self._slide(deck, item, own, place)
                 slide = deck.Slides(place)
+                if sources:
+                    self._remember(slide, sources)
             if item.get('notes'):
                 slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = str(item['notes'])
         return '. ' + '; '.join(words) if words else ''
@@ -1112,12 +1191,13 @@ class Slides(Office):
 
     def _slide(self, deck, item, own, number):
         # what is wrong with it is told before a slide is there
-        chart = self._chart(item['chart']) if self._is_drawn(item) else None
+        chart = self._chart(item['chart'], self._series_colours(deck), self.ink, self.soft, self.rule) if self._is_drawn(item) else None
+        layout = self._layout(deck, 6, 2) if own else self._theirs(deck, 'slide')
         if chart:
             slide = self._chart_slide(deck, number, [(chart[0], chart[1], (self.EDGE, 104, 400, 300), chart[2])])
-            slide.CustomLayout = self._layout(deck, 6, 2)
+            slide.CustomLayout = layout
         else:
-            slide = deck.Slides.AddSlide(number, self._layout(deck, 6, 2))
+            slide = deck.Slides.AddSlide(number, layout)
         wide, high = float(deck.PageSetup.SlideWidth), float(deck.PageSetup.SlideHeight)
         title, warn = str(item.get('title') or ''), []
         top = 104.0
@@ -1214,7 +1294,7 @@ class Slides(Office):
                 form.LeftIndent, form.FirstLineIndent = 18 + 18 * level, -18
             form.SpaceAfter, form.SpaceWithin = size * .5, 1.12
             if level:
-                part.Font.Size, part.Font.Fill.ForeColor.RGB = size - 2, rgb(SOFT)
+                part.Font.Size, part.Font.Fill.ForeColor.RGB = size - 2, rgb(self.soft)
 
     def _table(self, deck, slide, rows, spot, warn, number):
         x, y, w, h = spot
@@ -1238,12 +1318,12 @@ class Slides(Office):
                 frame = cell.Shape.TextFrame2
                 frame.TextRange.Text = tidy_text(row[c])
                 frame.TextRange.Font.Size, frame.TextRange.Font.Bold = size, r == 1
-                frame.TextRange.Font.Fill.ForeColor.RGB = rgb(INK)
+                frame.TextRange.Font.Fill.ForeColor.RGB = rgb(INK if r == 1 else self.ink)
                 frame.TextRange.ParagraphFormat.Alignment = 3 if right else 1
                 frame.VerticalAnchor = 3
                 frame.MarginTop = frame.MarginBottom = 2
                 line = cell.Borders(3)
-                line.Visible, line.ForeColor.RGB, line.Weight = (True, rgb('#8a96a8' if r in (1, len(rows)) else RULE),
+                line.Visible, line.ForeColor.RGB, line.Weight = (True, rgb('#8a96a8' if r in (1, len(rows)) else self.rule),
                         1 if r in (1, len(rows)) else .75)
                 if r == 1:
                     cell.Shape.Fill.Visible = True
@@ -1254,7 +1334,7 @@ class Slides(Office):
             warn.append(f'slide {number}: the table is higher than its place; use fewer rows or shorter texts')
 
     @staticmethod
-    def _chart(spec):
+    def _chart(spec, colours=SERIES, ink=INK, soft=SOFT, rule=RULE):
         """(drawing, workbook, title) of a chart from the numbers in the request."""
         kind = excel.KINDS.get(str(spec.get('kind') or spec.get('type') or 'column').lower())
         if kind not in slidechart.KINDS:
@@ -1278,7 +1358,7 @@ class Slides(Office):
                    or biggest <= 1 and all(re.search(r'(?<!汇)率|占比|比例|比重|share|margin|\brate', k, re.I) for k in y))
         form = str(spec.get('format') or ('0.0%' if percent and max(numbers, default=0) - min(numbers, default=0) < .3
                                           else excel.axis_format(biggest, '%' if percent else '')))
-        return (slidechart.chart_xml(kind, x, y, SERIES, title=str(spec.get('title') or ''), form=form),
+        return (slidechart.chart_xml(kind, x, y, colours, title=str(spec.get('title') or ''), form=form, ink=ink, soft=soft, rule=rule),
                 slidechart._workbook(x, y), str(spec.get('title') or ''))
 
     def _chart_slide(self, deck, place, charts):
@@ -1308,6 +1388,7 @@ class Slides(Office):
                      else args.get('to', '')})
         deck = self.attach(args.get('file'))
         self._before(deck)
+        kept = self._keep(deck, range(1, int(deck.Slides.Count) + 1)) if deck.Slides.Count <= 40 else None
         told, back = [], []
 
         def swap(frame, old, new):
@@ -1338,6 +1419,8 @@ class Slides(Office):
                         for i in range(1, deck.Slides.Count + 1))
             told.append(f'"{old}" {count}×')
             back.append((str(new), str(old)))
+        if kept:
+            self.steps.append((self.file, kept))
         doubts = []
         for i in range(1, deck.Slides.Count + 1):
             shapes = [deck.Slides(i).Shapes(n) for n in range(1, deck.Slides(i).Shapes.Count + 1)]
@@ -1361,6 +1444,7 @@ class Slides(Office):
         if self.file not in self.made and (not _DELETE_WORDS.search(asked) or _HOLD_BACK.search(asked)):
             self.permit('delete', f'{deck.Name} 的第 {"、".join(map(str, numbers[::-1]))} 页')
         self._before(deck)
+        self.steps.append((self.file, self._keep(deck, numbers)))
         for n in numbers:
             deck.Slides(n).Delete()
         return f'Deleted {len(numbers)} slides, {deck.Slides.Count} are left'
@@ -1386,9 +1470,12 @@ class Slides(Office):
 
     def op_undo(self, args):
         if not self.steps:
-            raise OfficeError('Only slides added in this task can be taken out again')
+            raise OfficeError('There is no step to undo in this task')
         name, ids = self.steps.pop()
         deck = self.attach(name)
+        if isinstance(ids, dict):
+            self._bring_back(deck, ids)
+            return f'{len(ids["slides"])} slides are as they were before that step'
         for number in ids:
             try:
                 deck.Slides.FindBySlideID(number).Delete()

@@ -34,6 +34,7 @@ from guard import (Activity, REASONS, caption_risk, icon_risk, keyboard_window, 
                    prepare_names, risk_of, spoken_answer, vague, worth_asking)
 from handoff import REJECT, mentions_ai, parse_handoff
 import com
+import flows
 import marking
 import phrases
 import prompt_book
@@ -2332,9 +2333,22 @@ class VoiceSession:
         try:
             if command is not None:
                 result = await engine.executor.execute(command, None)
+                if result.ok and command.verb == 'flow':
+                    told = result.command.raw.partition('  # result: ')[2]
+                    remember(engine, text, result.command)
+                    self.done_text = told.replace('\nNOTE: ', '。请注意：')
+                    self.notes.say(self.done_text)
+                    return {'status': 'completed', 'goal': text, 'instant': command.raw}
                 if result.ok:
                     remember(engine, text, command)
                     return {'status': 'completed', 'goal': text, 'instant': command.raw}
+                if command.verb == 'flow':
+                    self.halted = False
+                    if command.args.get('op') != 'run' or not re.search('停在第', str(result.error)):  # nothing for a model to do
+                        self.done_text = str(result.error)
+                        self.notes.say(self.done_text)
+                        return {'status': 'completed', 'goal': text, 'instant': command.raw}
+                    text += f'\n[The saved flow was started and stopped: {str(result.error)[:900]}. Finish the rest of the work with direct steps, do not begin again]'
                 # The target did not launch here; let the model handle the same complete request.
             result = await engine.submit_text(text, source=source, wait=True)
             if self.done_text and not self.said and result.get('status') == 'completed':
@@ -2379,6 +2393,15 @@ class VoiceSession:
             self.check()
             text, command, self.steering = go_on(self.goal or text, reason), None, True
 
+    @staticmethod
+    def _known(engine, phrase):
+        """What can be done without the model: opening something, or a flow of the user's own."""
+        from skydive_agent.types import ActionCommand
+        flow = flows.command(phrase, flows.Store(settings_home()))
+        if flow is not None:
+            return ActionCommand('flow', flow, work.short({'verb': 'flow', **flow}))
+        return instant_command(phrase, getattr(engine, '_taskbar_apps', None))
+
     async def _work(self, engine, text, phrase, command, source):
         """Run a task and then the ones that wait for it."""
         stay_awake(True)
@@ -2387,7 +2410,7 @@ class VoiceSession:
                 self.goal = text = phrase = self.queue.popleft()
                 # the notes may be needed again: "then fill in that number"
                 self.steering, self.brief, self.granted = True, '', set()
-                command = instant_command(phrase, getattr(engine, '_taskbar_apps', None))
+                command = self._known(engine, phrase)
                 apply_settings(engine, self.settings, request=text)
         finally:
             stay_awake(False)
@@ -2487,7 +2510,7 @@ class VoiceSession:
                     self.goal, self.jotted, self.brief = unfinished
                     phrase, self.steering = self.goal, True
                     text = go_on(self.goal, 'The user wants you to go on with it now.')
-                command = instant_command(phrase, getattr(engine, '_taskbar_apps', None))
+                command = self._known(engine, phrase)
                 if early:
                     text = f'{phrase}\n[Already done while the user was still speaking: {early}]'
             apply_settings(engine, self.settings, request=self.goal or phrase)

@@ -16,8 +16,9 @@ _FILES = 'files from file folder path name match type ext kind after before deep
 STEPS = {
     'excel': {
         'new': 'sheet',
-        'open': 'path file text name sheet book new again',
-        'import': 'path file text name sheet book new again',
+        'open': 'path file text name sheet book new again page',
+        'import': 'path file text name sheet book new again page',
+        'invoices': _FILES + 'to new_sheet buyer book',
         'save': 'path as file book',
         'export': 'as path file sheet range chart book',
         'look': _TABLE,
@@ -36,7 +37,13 @@ STEPS = {
         'undo': '',
         'filter': _TABLE + _WHERE + _NEW + 'columns sort top in_place',
         'clean': _TABLE + _NEW + 'key fill duplicates drop_missing',
-        'join': _TABLE + _NEW + 'with right other on right_on take columns keep',
+        'join': _TABLE + _NEW + 'with right other on right_on take columns keep fuzzy',
+        'reconcile': _TABLE + _NEW + 'with right other on right_on amount right_amount date right_date name right_name days within many',
+        'match': _TABLE + _NEW + 'with right other on right_on apply',
+        'budget': _TABLE + _WHERE + _NEW + 'with right other rows by plan actual limit good sort',
+        'reasons': _TABLE + _WHERE + _NEW + 'value by from until date col quantity',
+        'forecast': _TABLE + _WHERE + _NEW + 'value date x by periods ahead complete',
+        'anomalies': _TABLE + _NEW + 'values value by date name number days',
         'compare': _TABLE + _NEW + 'with right other on columns',
         'combine': _NEW + 'files folder pattern sheets sheet book',
         'summary': _TABLE + _WHERE + _NEW + 'rows by group cols columns values value y share growth yoy running ratios calc sort top '
@@ -56,10 +63,16 @@ STEPS = {
         'open': 'path file text',
         'look': 'file',
         'read': 'file under heading table start',
-        'new': 'title text content blocks path style toc font numbers',
-        'add': 'text content blocks under after file',
-        'replace': 'find old with to pairs map file',
-        'table': 'table cells rows file',
+        'new': 'title text content blocks path style toc font numbers template values',
+        'add': 'text content blocks under after file track',
+        'replace': 'find old with to pairs map file track',
+        'table': 'table cells rows file track',
+        'changes': 'accept reject file',
+        'comment': 'on find text comments reply done file',
+        'compare': 'path old with new to formatting keep_changes',
+        'page': 'header footer logo margins landscape align first file',
+        'format': 'like template reset file',
+        'update': 'book sheet track file',
         'fill': 'template path rows sheet range table where match any name to as',
         'export': 'path to file',
         'undo': ''},
@@ -68,7 +81,9 @@ STEPS = {
         'open': 'path file text',
         'look': 'file',
         'read': 'file slide',
-        'new': 'title subtitle slides content text path color font',
+        'new': 'title subtitle slides content text path color font template',
+        'chart': 'slide chart x y values series sheet range book file where match any top title kind legend labels',
+        'update': 'book sheet file',
         'add': 'slides content text at file',
         'replace': 'find old with to pairs map file',
         'delete': 'slides slide file',
@@ -90,7 +105,8 @@ STEPS = {
         'open': 'path file files folder',
         'delete': _FILES,
         'undo': 'step'},
-    'grab': {'': 'what window into to sheet table contains start'}}
+    'grab': {'': 'what window into to sheet table contains start'},
+    'flow': {'save': 'name text', 'run': 'name text files file path', 'list': '', 'show': 'name text', 'delete': 'name text'}}
 _FREE = {'verb', 'op', 'action', 'do', 'steps', 'reason', 'note', 'why'}  # the name of the step, and words that ask for nothing
 
 

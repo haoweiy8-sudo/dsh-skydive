@@ -16,6 +16,7 @@ import time
 import zipfile
 
 from com import Declined, OfficeError, step_of
+import scanning
 import tables
 
 PROGRAMS = frozenset('exe bat cmd com ps1 psm1 vbs vbe js jse wsf wsh hta msi msp msix appx scr lnk url reg dll sys drv ocx cpl jar py pyw pyz inf application appref-ms pif chm iso img vhd vhdx xll xlam ppam wll '
@@ -336,6 +337,19 @@ class Files:
         except Exception:
             return False
 
+    def recognised(self, path):
+        """The words on a picture or a scanned PDF, read by Windows itself."""
+        pages = scanning.read([path], self.check).get(path)
+        if pages is None:
+            raise OfficeError(f'{path.name} could not be read in time. Send the step again')
+        if isinstance(pages, str):
+            raise OfficeError(pages)
+        text = scanning.text_of(pages)
+        if len(re.sub(r'\W', '', text)) < 2:
+            raise OfficeError(f'There are no words on {path.name}')
+        unsure = text.count(scanning.UNSURE)
+        return ('[Recognised from a picture; cells are divided by |' + (f'. {unsure} figures marked {scanning.UNSURE} are unsure, never use them without telling the user' if unsure else '') + ']\n' + text)
+
     def text_of(self, path):
         """The words of a file. Office files are read as they are on the disk; old formats go through Word."""
         ext = path.suffix.lower()
@@ -348,7 +362,7 @@ class Files:
             except pdftext.Unreadable as error:
                 raise OfficeError(f'The text of {path.name} cannot be read ({error}). Open it with {{"op":"open"}} and look at it page by page') from None
             if sum(map(len, pages)) < 20 * len(pages):
-                raise OfficeError(f'{path.name} has {len(pages)} pages but hardly any text, so it is probably scanned. Open it with {{"op":"open"}} and look at it')
+                return self.recognised(path)
             return '\n'.join(f'[第 {i} 页]\n{page}' for i, page in enumerate(pages, 1))
         if ext in ('.doc', '.rtf', '.odt', '.wps'):
             if self.reader is None:
@@ -362,6 +376,8 @@ class Files:
             return (re.sub(r'[ \t]*\n\s*\n+', '\n',
                           re.sub(r'<(script|style)\b.*?</\1>|<[^>]+>', ' ', text, flags=re.S | re.I))
                           if ext in ('.html', '.htm') else text)
+        if ext in scanning.PICTURES:
+            return self.recognised(path)
         raise OfficeError(f'{path.name} holds no text that can be read here. Open it with {{"op":"open"}} and look at it')
 
     def _read_many(self, args):
@@ -372,6 +388,7 @@ class Files:
             raise OfficeError('No file fits')
         each = max(220, min(1200, 6400 // len(paths)))
         out, empty, size, n = [], [], 0, start
+        scanning.read([p for p in paths[start:start + 40] if p.suffix.lower() in scanning.PICTURES], self.check)  # several at a time are faster
         for n, path in enumerate(paths[start:], start):
             self.check()
             if size > 6400:
@@ -379,7 +396,7 @@ class Files:
             try:
                 text = re.sub(r'\s*\n\s*', ' / ', self.text_of(self.allowed(path, reading=True)).strip())
             except OfficeError as error:
-                if kind_of(path) in ('图片', '视频', '音频', '安装程序', '压缩包'):
+                if kind_of(path) in ('视频', '音频', '安装程序', '压缩包') or 'no words' in str(error):
                     empty.append(path.name)
                 else:
                     out.append(f'- {path.name}: not read: {str(error)[:120]}')
@@ -592,9 +609,11 @@ class Files:
                 return re.split(r'[-_ （(\d]', p.stem)[0].strip() or '其他'
             return kind_of(p)
         rules, plan = args.get('rules'), []
+        # {"folder": ["word", ...]}, and {"word": "folder"} which is understood as well
+        pairs = [pair for key, value in (rules.items() if isinstance(rules, dict) else ())
+                 for pair in ([(word, key) for word in value] if isinstance(value, (list, tuple)) else [(key, value)])]
         for p in items:
-            name = (next((goal for word, goal in rules.items() if tables.fold(str(word)) in tables.fold(p.name)), None)
-                    if isinstance(rules, dict) else group(p))
+            name = next((goal for word, goal in pairs if tables.fold(str(word)) in tables.fold(p.name)), None) if isinstance(rules, dict) else group(p)
             if name:
                 plan.append((p, clean_name(str(name))))
         if not plan:

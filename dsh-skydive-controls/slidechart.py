@@ -4,9 +4,12 @@ They are ordinary charts the user can edit, with their own small workbook. Going
 instead starts a second Excel for each chart and takes about ten seconds, when it does not hang.
 """
 import io
+import posixpath
+from xml.dom import minidom
 from xml.sax.saxutils import escape, quoteattr
 import zipfile
 
+from com import OfficeError
 from tables import below
 
 C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
@@ -151,3 +154,97 @@ def with_charts(package, charts, path):
             out.writestr(f'ppt/embeddings/sheet{900 + i}.xlsx', book)
             out.writestr(f'ppt/charts/_rels/chart{900 + i}.xml.rels',
                          f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{P}/relationships"><Relationship Id="rId1" Type="{R}/package" Target="../embeddings/sheet{900 + i}.xlsx"/></Relationships>')
+
+
+def _children(node, *names):
+    return [c for c in node.childNodes if c.localName in names]
+
+
+def _relations(pack, part):
+    """{id: (type, target)} of a part of a presentation."""
+    folder, name = posixpath.split(part)
+    try:
+        page = minidom.parseString(pack.read(f'{folder}/_rels/{name}.rels'))
+    except KeyError:
+        return {}
+    return {r.getAttribute('Id'): (r.getAttribute('Type'), r.getAttribute('Target') if r.getAttribute('TargetMode') == 'External'
+                                   else posixpath.normpath(posixpath.join(folder, r.getAttribute('Target'))) if not r.getAttribute('Target').startswith('/')
+                                   else r.getAttribute('Target')[1:]) for r in page.getElementsByTagName('Relationship')}
+
+
+def _with_numbers(xml, x, y):
+    """The drawing of a chart with other numbers. Colours, labels and all else stay."""
+    page = minidom.parseString(xml)
+    lines = [n for n in page.getElementsByTagName('*') if n.localName == 'ser']
+    if not lines or any(_children(n, 'xVal', 'bubbleSize') for n in lines):
+        raise OfficeError('The numbers of a scatter or bubble chart cannot be changed here. Make the chart new')
+
+    def name_of(line):
+        return ''.join(v.firstChild.data for t in _children(line, 'tx') for v in t.getElementsByTagName('*') if v.localName == 'v' and v.firstChild)
+    if {name_of(n) for n in lines} >= set(y):  # each line keeps its own look
+        lines, extra = [next(n for n in lines if name_of(n) == name) for name in y], [n for n in lines if name_of(n) not in y]
+    else:
+        lines, extra = lines[:len(y)], lines[len(y):]
+    for line in extra:
+        line.parentNode.removeChild(line)
+    while len(lines) < len(y):
+        line = lines[-1].cloneNode(True)
+        for part in _children(line, 'spPr', 'dPt', 'extLst'):
+            line.removeChild(part)
+        lines[-1].parentNode.insertBefore(line, lines[-1].nextSibling)
+        lines.append(line)
+    prefix = lines[0].prefix or ''
+    tag = f'{prefix}:' if prefix else ''
+    space = f'xmlns:{prefix}="{C}"' if prefix else f'xmlns="{C}"'
+
+    def made(text):
+        return page.importNode(minidom.parseString(text.replace('<~', f'<{tag}').replace('</~', f'</{tag}').replace('>', f' {space}>', 1)).documentElement, True)
+    count = len(x)
+    for i, (line, (name, values)) in enumerate(zip(lines, y.items())):
+        col = _letters(i + 2)
+        for part, text in (('idx', i), ('order', i)):
+            _children(line, part)[0].setAttribute('val', str(text))
+        form = next((f.firstChild.data for v in _children(line, 'val') for f in v.getElementsByTagName('*') if f.localName == 'formatCode' and f.firstChild), 'General')
+        new = {'tx': f'<~tx><~strRef><~f>Sheet1!${col}$1</~f><~strCache><~ptCount val="1"/><~pt idx="0"><~v>{escape(str(name))}</~v></~pt></~strCache></~strRef></~tx>',
+               'cat': f'<~cat><~strRef><~f>Sheet1!$A$2:$A${count + 1}</~f><~strCache><~ptCount val="{count}"/>'
+                      + ''.join(f'<~pt idx="{n}"><~v>{escape(str(v))}</~v></~pt>' for n, v in enumerate(x)) + '</~strCache></~strRef></~cat>',
+               'val': f'<~val><~numRef><~f>Sheet1!${col}$2:${col}${count + 1}</~f><~numCache><~formatCode>{escape(form)}</~formatCode><~ptCount val="{count}"/>'
+                      + ''.join(f'<~pt idx="{n}"><~v>{v!r}</~v></~pt>' for n, v in enumerate(values) if v is not None) + '</~numCache></~numRef></~val>'}
+        for part, text in new.items():
+            old = _children(line, part)
+            if old:
+                line.replaceChild(made(text), old[0])
+            else:
+                line.insertBefore(made(text), (_children(line, 'val') if part == 'cat' else _children(line, 'order')[0:1] and [_children(line, 'order')[0].nextSibling])[0])
+        for holder in (line, *_children(line, 'dLbls')):  # points that are no longer there
+            for point in _children(holder, 'dPt', 'dLbl'):
+                if int(_children(point, 'idx')[0].getAttribute('val')) >= count:
+                    holder.removeChild(point)
+    return page.toxml('utf-8')
+
+
+def rewrite(source, changes, path):
+    """Copy a presentation to `path` with other numbers in some charts: {slide number: {shape id: (x, y)}}."""
+    with zipfile.ZipFile(source) as pack:
+        order = [n.getAttribute('r:id') for n in minidom.parseString(pack.read('ppt/presentation.xml')).getElementsByTagName('p:sldId')]
+        parts, new = _relations(pack, 'ppt/presentation.xml'), {}
+        for number, charts in changes.items():
+            slide = parts[order[number - 1]][1]
+            links = _relations(pack, slide)
+            for frame in minidom.parseString(pack.read(slide)).getElementsByTagName('p:graphicFrame'):
+                shape = int(frame.getElementsByTagName('p:cNvPr')[0].getAttribute('id'))
+                found = [n for n in frame.getElementsByTagName('*') if n.localName == 'chart' and n.getAttribute('r:id')]
+                if shape not in charts or not found:
+                    continue
+                part = links[found[0].getAttribute('r:id')][1]
+                x, y = charts[shape]
+                new[part] = _with_numbers(pack.read(part), x, y)
+                books = [target for kind, target in _relations(pack, part).values() if kind.endswith('/package')]
+                if not books or books[0] not in pack.namelist():
+                    raise OfficeError('This chart is linked to a file of its own. Change the numbers there')
+                new[books[0]] = _workbook(x, y)
+        if sum(p.startswith('ppt/charts/') for p in new) != sum(map(len, changes.values())):
+            raise OfficeError('The chart was not found in the file of the presentation')
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as out:
+            for item in pack.infolist():
+                out.writestr(item, new.get(item.filename, None) or pack.read(item.filename))
