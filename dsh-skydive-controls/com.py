@@ -174,13 +174,16 @@ def explain(error):
 
 
 def step_of(owner, args, aliases):
-    """The name of the step in ``args`` and the method ``op_<name>`` of ``owner`` that carries it out."""
+    """The name of the step in ``args`` and the method ``op_<name>`` of ``owner`` that carries it out. An option that the
+    step does not know is refused."""
     name = str(args.get('op') or args.get('action') or args.get('do') or '').strip().lower()
     name = aliases.get(name, name)
     step = getattr(owner, 'op_' + name, None)
     if step is None:
         known = sorted(k[3:] for k in dir(owner) if k.startswith('op_'))
         raise OfficeError(f'Unknown step "{name}". Steps: ' + ', '.join(known))
+    import options  # it needs OfficeError from here
+    options.check(type(owner).__name__.lower(), name, args)
     return name, step
 
 

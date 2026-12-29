@@ -159,6 +159,15 @@ class Table:
     totals: int = 0  # rows with totals that were left out below
     columns: list = field(default_factory=list)
     where: str = ''
+    unit: str = ''  # 万元, when a line above the table says so
+    layered: bool = False  # a title or several header rows: a report made for people
+    merged: dict = field(default_factory=dict)  # cell of `rows` -> its merged area, all counted from `rows`
+    below: list = field(default_factory=list)  # [(row, its number on the sheet)] of the totals that were left out
+    places: list = field(default_factory=list)  # rows of the sheet that `rows` came from, when they do not simply follow each other
+
+    @property
+    def figures(self):
+        return {i for i, c in enumerate(self.columns) if c.kind == 'number' and c.role in ('measure', 'rate')}
 
     def index(self, name):
         letter = str(name or '').strip()
@@ -184,6 +193,9 @@ def find_column(names, wanted):
     folded = [fold(str(name)) for name in names]
     if key in folded:
         return folded.index(key)
+    bare = [re.sub(r'[-_·/|\s]', '', name) for name in (key, *folded)]  # "1月实际" for "1月-实际"
+    if bare[0] and bare[1:].count(bare[0]) == 1:
+        return bare.index(bare[0], 1) - 1
     near = [i for i, name in enumerate(folded) if key and (key in name or name and name in key and len(name) > 1)]
     if len(near) == 1:
         return near[0]
@@ -237,9 +249,29 @@ def misnamed(table):
     return out
 
 
+class Title(str):
+    """A day that heads a column: 2026-01-01 above the figures of January."""
+
+
+def day_titles(block):
+    """The block with days written as text marked as names, where the first row below them holds other things than days."""
+    for r, row in enumerate(block[:10]):
+        days = [c for c, v in enumerate(row) if isinstance(v, str) and to_number(v) is None and to_date(v) is not None]
+        below = next((line for line in block[r + 1:] if any(not blank(v) for v in line)), None)
+        if (len(days) > 1 and below and any(is_number(to_number(below[c])) for c in days)
+                and all(blank(below[c]) or to_number(below[c]) is not None for c in days)):
+            block[r] = [Title(v.strip()) if c in days else v for c, v in enumerate(row)]
+    return block
+
+
+def title(value):
+    """The name that a header cell gives its column: 2024 is a year here, not 2,024."""
+    return str(int(value)) if is_number(value) and 1900 <= value <= 2100 and float(value).is_integer() else show(value)
+
+
 def _headerish(row):
     cells = [v for v in row if not blank(v)]
-    return bool(cells) and all(isinstance(v, str) and to_number(v) is None and to_date(v) is None or
+    return bool(cells) and all(isinstance(v, Title) or isinstance(v, str) and to_number(v) is None and to_date(v) is None or
                                is_number(v) and 1900 <= v <= 2100 and len(cells) > 1
                                and any(isinstance(c, str) for c in cells) for v in cells)
 
@@ -247,7 +279,7 @@ def _headerish(row):
 def regions(grid):
     """[(top, bottom, left, right)] of the blocks on a sheet that are separated by empty rows and columns; bounds exclusive."""
     height, width = len(grid), max(map(len, grid), default=0)
-    used = [[c for c, v in enumerate(row) if not blank(v)] for row in grid]
+    used = [[c for c, v in enumerate(row) if v is not None and (type(v) is not str or v.strip())] for row in grid]
     out, start = [], None
     for r in range(height + 1):
         if r < height and used[r]:
@@ -255,7 +287,11 @@ def regions(grid):
             continue
         if start is None:
             continue
-        columns, first = {c for row in used[start:r] for c in row}, None
+        columns, first = set().union(*used[start:r]), None
+        if len(columns) == max(columns) - min(columns) + 1:  # one block without a gap
+            out.append((start, r, min(columns), max(columns) + 1))
+            start = None
+            continue
         for c in range(width + 1):
             if c in columns:
                 first = c if first is None else first
@@ -278,8 +314,10 @@ def regions(grid):
     return sorted(joined, key=lambda b: -(b[1] - b[0]) * (b[3] - b[2]))
 
 
-def read_table(grid, *, region=None, offset=(0, 0), dates=()):
-    """Find the header, the data and the totals in a block of cells. `dates` are columns that Excel shows as dates."""
+def read_table(grid, *, region=None, offset=(0, 0), dates=(), merged=()):
+    """Find the header, the data and the totals in a block of cells. `dates` are columns that Excel shows as dates,
+    `merged` the areas of merged cells as (top, left, bottom, right), the ends included."""
+    from reports import heading, is_foot, unit_in  # reports.py builds on this module
     if region is None:
         found = regions(grid)
         if not found:
@@ -287,15 +325,21 @@ def read_table(grid, *, region=None, offset=(0, 0), dates=()):
         region = found[0]
     top, bottom, left, right = region
     block = [list(row[left:right]) + [None] * max(0, right - max(left, len(row))) for row in grid[top:bottom]]
+    block = day_titles(block)
+    joined = {(r - top, c - left): (a - top, b - left, d - top, e - left) for a, b, d, e in merged
+              if top <= a and d < bottom and left <= b and e < right for r in range(a, d + 1) for c in range(b, e + 1)}
+    report = heading(block, joined)
     wide = max(sum(not blank(v) for v in row) for row in block[:40])
-    head = next((i for i, row in enumerate(block[:15])
+    head = report.first if report else next((i for i, row in enumerate(block[:15])
                  if sum(not blank(v) for v in row) >= max(1, math.ceil(.6 * wide)) and _headerish(row)), None)
     rows_of_head = 1
-    if head is None:
+    if report:
+        names, rows_of_head = report.names, report.rows
+    elif head is None:
         head, rows_of_head = 0, 0
         names = [f'列{i + 1}' for i in range(right - left)]
     else:
-        names = [show(v) for v in block[head]]
+        names = [title(v) for v in block[head]]
         above = block[head - 1] if head else None
         # merged group headings above the names
         if above and 2 <= sum(not blank(v) for v in above) and any(blank(v) for v in above):
@@ -308,7 +352,7 @@ def read_table(grid, *, region=None, offset=(0, 0), dates=()):
                 and not _headerish(block[head + 2])):
             group = ''
             for i, value in enumerate(block[head + 1]):
-                group, below = names[i] or group, show(value)
+                group, below = names[i] or group, title(value)
                 names[i] = f'{group}-{below}' if below and group else below or group
             rows_of_head = 2
     seen = Counter()
@@ -317,11 +361,18 @@ def read_table(grid, *, region=None, offset=(0, 0), dates=()):
         seen[name] += 1
         names[i] = name if seen[name] == 1 else f'{name}_{seen[name]}'
     first = head + rows_of_head
-    rows, totals = block[first:], 0
-    while rows and (all(blank(v) for v in rows[-1])
+    rows, below, start, notes = block[first:], [], top + first + offset[0], []
+    while rows and (all(blank(v) for v in rows[-1]) or is_foot(rows[-1])
                     or any(isinstance(v, str) and TOTAL.match(v) for v in rows[-1][:3])):
-        totals += any(not blank(v) for v in rows.pop())
-    table = Table(names, rows, top + first + offset[0], left + offset[1], rows_of_head, totals)
+        row = rows.pop()
+        if is_foot(row):
+            notes += [v for v in row if not blank(v)]
+        elif any(not blank(v) for v in row):
+            below.insert(0, (row, start + len(rows) + 1))
+    table = Table(names, rows, start, left + offset[1], rows_of_head, len(below), below=below,
+                  unit=unit_in([*(report.words if report else ()), *notes]), layered=bool(report))
+    table.merged = {(r - first, c): (a - first, b, d - first, e) for (r, c), (a, b, d, e) in joined.items()
+                    if first <= r < first + len(rows)}
     return describe(table, {c - left for c in dates})
 
 
@@ -331,20 +382,21 @@ def describe(table, dates=()):
 
 
 def _column(name, values, dated=False):
-    there = [v for v in values if not blank(v)]
-    column = Column(name, filled=len(there), distinct=len({fold(v) for v in there}))
+    there = [v for v in values if v is not None and (type(v) is not str or v.strip())]
+    pure = set(map(type, there)) <= {int, float} and all(map(math.isfinite, there))  # nothing but numbers, as in most columns
+    column = Column(name, filled=len(there), distinct=len(set(there) if pure else {fold(v) for v in set(there)}))
     if not there:
         column.kind = column.role = 'empty'
         return column
-    numbers = sum(is_number(v) for v in there)
-    texts = [v for v in there if isinstance(v, str)]
+    numbers = len(there) if pure else sum(is_number(v) for v in there)
+    texts = [] if pure else [v for v in there if isinstance(v, str)]
     as_number, as_date = sum(to_number(v) is not None for v in texts), sum(to_date(v) is not None for v in texts)
     codes = sum(bool(re.fullmatch(r'0\d+|\d{11,}', v.strip())) for v in texts)
     total = len(there)
     # days that nobody has formatted as such: 45,931 is 2025-10-01
     if not dated and re.search(r'日期|(?<![生])日$|时间|date|日付', name, re.I):
         dated = numbers >= .5 * total and all(20_000 <= v <= 80_000 for v in there if is_number(v))
-    if sum(isinstance(v, bool) for v in there) / total > .9:
+    if not pure and sum(isinstance(v, bool) for v in there) / total > .9:
         column.kind = 'bool'
     elif dated and numbers + as_date >= .8 * total:
         column.kind, column.odd = 'date', as_date
@@ -357,7 +409,7 @@ def _column(name, values, dated=False):
     if column.kind == 'date':
         column.role = 'time'
     elif column.kind == 'number':
-        clean = [to_number(v) for v in there]
+        clean = there if pure else [to_number(v) for v in there]
         whole = all(v is not None and float(v).is_integer() for v in clean)
         if (_IDS.search(name) and not _AMOUNT.search(name)
                 or whole and column.distinct == total > 20 and clean == sorted(clean, key=lambda v: (v is None, v))
@@ -639,7 +691,8 @@ def key_of(raw, table):
         if not unit:
             days = [v for v in (comparable(v, 'date') for v in table.values(name)) if v is not None]
             span = max(days) - min(days) if days else 0
-            unit = 'day' if span <= 45 else 'month' if span <= 1100 else 'year'
+            firsts = len(set(days)) > 1 and all(moment(d).day == 1 for d in set(days))  # months, written as 2026年1月
+            unit = 'day' if span <= 45 and not firsts else 'month' if span <= 1100 else 'year'
         return Key(name, UNITS[unit])
     if unit:
         step = to_number(unit)
@@ -742,6 +795,9 @@ class Summary:
     groups: OrderedDict  # tuple of buckets -> row numbers
     columns: list  # buckets of `across`, or []
     cells: dict  # (group, column bucket or None, measure number) -> value
+    whole: dict = field(default_factory=dict)  # measure number -> its sum over all groups, also those that `top` cut off
+    cut: int = 0  # groups that were cut off
+    per: object = None  # the key inside of which `top` counts
 
     def label(self, group):
         return [b[1] for b in group]
@@ -762,8 +818,9 @@ class Summary:
 PERIOD = re.compile(r'(?:\d{2,4}\s*[年\-/.]\s*)?(?:第?\s*\d{1,2}\s*(?:月份?|季度?|周|天|日|号|期)|Q[1-4])|\d{4}\s*年', re.I)
 
 
-def summarize(table, rows, values=(), cols=None, *, where=None, any_of=False, sort=None, top=None, others=False):
-    """Group the rows. `sort`: 'desc'/'asc' by the first value, or 'key'. `top` keeps the largest groups."""
+def summarize(table, rows, values=(), cols=None, *, where=None, any_of=False, sort=None, top=None, others=False, per=None):
+    """Group the rows. `sort`: 'desc'/'asc' by the first value, or 'key'. `top` keeps the largest groups, with `per`
+    the largest ones inside every value of that column."""
     keys = [key_of(raw, table) for raw in (rows if isinstance(rows, (list, tuple)) else [rows]) if raw]
     if not keys:
         raise DataError('Say which column to group by: "rows":["地区"]')
@@ -820,7 +877,26 @@ def summarize(table, rows, values=(), cols=None, *, where=None, any_of=False, so
                        reverse=order not in ('asc', '升序', 'ascending'))
         if order in ('asc', '升序', 'ascending'):
             pass
-    if top and int(top) < len(names):
+    each, all_names = None, names
+    if top and len(keys) > 1:
+        if per is None:
+            raise DataError(f'Say what "top" means here: "per":"{keys[0].column}" for the first {int(top)} in every {keys[0].column}, or "per":"all" for the first {int(top)} of all')
+        if fold(per) not in ('all', '全部', '整体', '总体'):
+            each = next((n for n, k in enumerate(keys) if fold(k.column) == fold(table.names[table.index(per)])), None)
+            if each is None or others:
+                raise DataError('"per" is one of the columns in "rows", and works without "others"')
+    elif per is not None and (not top or fold(per) not in ('all', '全部', '整体', '总体')):
+        raise DataError('"per" needs "top" and two columns in "rows", for example "rows":["部门","姓名"],"top":3,"per":"部门"')
+    if each is not None:
+        inside = {}
+        for name in sorted(found, key=lambda n: (main[n] is None, -(main[n] or 0), natural(n))):
+            inside.setdefault(name[each], []).append(name)
+        # everybody who has as much as the last one that counts stays too
+        chosen = [n for part in inside.values() for i, n in enumerate(part)
+                  if i < int(top) or main[n] is not None and main[n] == main[part[int(top) - 1]]]
+        blocks = {b: i for i, b in enumerate(sorted(inside, key=lambda b: (b[0], natural_text(b[1]))))}
+        names = sorted(chosen, key=lambda n: blocks[n[each]])
+    elif top and int(top) < len(names):
         ranked = sorted(found, key=lambda n: main[n] or 0, reverse=True)
         keep = set(ranked[:int(top)])
         rest = [r for name in names if name not in keep for r in found[name]]
@@ -829,6 +905,7 @@ def summarize(table, rows, values=(), cols=None, *, where=None, any_of=False, so
             other = tuple((9e18, '其他' if n == 0 else '', None, None) for n in range(len(keys)))
             found[other] = rest
             names.append(other)
+    folded = any(name[0][1] == '其他' and name[0][0] == 9e18 and name[0][2] is None for name in names)
     ordered = OrderedDict((name, found[name]) for name in names)
     heads = sorted(columns, key=lambda b: (b[0], natural_text(b[1])))
     cells = {}
@@ -844,7 +921,10 @@ def summarize(table, rows, values=(), cols=None, *, where=None, any_of=False, so
                                             else (0 if wanted[n].how in ('sum', 'count', 'distinct') else None))
             else:
                 cells[name, None, n] = value(numbers, n)
-    return Summary(keys, across, wanted, ordered, heads, cells)
+    cut = 0 if folded else len(all_names) - len(ordered)
+    whole = {n: clean_float(math.fsum(v for name in all_names if (v := value(found[name], n)) is not None))
+             for n, m in enumerate(wanted) if m.how in ('sum', 'count')} if cut else {}
+    return Summary(keys, across, wanted, ordered, heads, cells, whole, cut, keys[each] if each is not None else None)
 
 
 def sort_of(sort, keys, wanted):
@@ -935,16 +1015,24 @@ def issues(table):
     empty = sum(all(blank(v) for v in row) for row in table.rows)
     if empty:
         out.append(('empty rows', '', empty, f'{empty} 个空行'))
-    same = lru_cache(maxsize=1 << 17)(lambda kind, v: fold(show(v)))
-    count = Counter(tuple(same(type(v), v) for v in row) for row in table.rows if not all(blank(v) for v in row))
+    same, sides = lru_cache(maxsize=1 << 17)(lambda kind, v: fold(show(v))), []
+    pure = []
+    for i in range(len(table.names)):
+        values = [row[i] for row in table.rows]
+        pure.append(set(map(type, values)) <= {int, float, type(None)})
+        sides.append(values if pure[-1] else [same(type(v), v) for v in values])
+    count = Counter(key for key in zip(*sides) if any(v is not None and v != '' for v in key))
     again = sum(n - 1 for n in count.values() if n > 1)
     if again:
         out.append(('duplicates', '', again, f'{again} 行与别的行完全重复'))
-    inside = sum(any(isinstance(v, str) and TOTAL.match(v) for v in row[:3]) for row in table.rows)
+    from reports import totals_inside
+    inside = len(totals_inside(table))
     if inside:
         out.append(('totals inside', '', inside, f'数据中间夹着 {inside} 行合计或小计'))
     for i, column in enumerate(table.columns):
         values = [row[i] for row in table.rows]
+        if pure[i]:  # the checks below are for texts; an error of a formula comes as a certain number
+            values = [v for v in values if v in ERRORS] or values
         missing = total - column.filled - empty
         if missing > 0 and column.filled:
             out.append(('missing', column.name, missing, f'「{column.name}」有 {missing} 个空格'))
@@ -952,13 +1040,13 @@ def issues(table):
                 and (column.kind == 'number' or any(is_number(v) for v in values) or column.odd == column.filled)):
             out.append(('stored as text', column.name, column.odd,
                         f'「{column.name}」有 {column.odd} 个{"日期" if column.kind == "date" else "数字"}存成了文本'))
-        spaces = sum(isinstance(v, str) and v != v.strip() and bool(v.strip()) for v in values)
+        spaces = 0 if pure[i] else sum(isinstance(v, str) and v != v.strip() and bool(v.strip()) for v in values)
         if spaces:
             out.append(('spaces', column.name, spaces, f'「{column.name}」有 {spaces} 个值前后带空格'))
-        errors = sum(is_error(v) for v in values)
+        errors = 0 if pure[i] and values and values[0] not in ERRORS else sum(is_error(v) for v in values)
         if errors:
             out.append(('errors', column.name, errors, f'「{column.name}」有 {errors} 个公式错误'))
-        if column.kind in ('number', 'date'):
+        if column.kind in ('number', 'date') and not pure[i]:
             strange = sum(not blank(v) and comparable(v, column.kind) is None for v in values) - errors
             if strange > 0:
                 out.append(('not a ' + column.kind, column.name, strange,
@@ -1258,6 +1346,8 @@ def plain_value(cell):
     text = cell.strip()
     if not text:
         return None
+    if text[0] not in '-0123456789':
+        return cell
     if re.fullmatch(r'-?(?:0|[1-9]\d{0,14})(?:\.\d+)?', text):
         return float(text) if '.' in text else int(text)
     return cell

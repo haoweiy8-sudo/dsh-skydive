@@ -1,17 +1,19 @@
 """Work that is done directly on data, documents and files instead of with the mouse: which steps there are and how the model learns them."""
 import json
 import re
+import sys
 import threading
 
 import com
 from com import OfficeError
+import options
 
 VERBS = ('excel', 'word', 'slides', 'files', 'grab')
 ALIASES = {'ppt': 'slides', 'powerpoint': 'slides', 'file': 'files', 'sheet': 'excel', 'xlsx': 'excel', 'doc': 'word',
            'docx': 'word', 'scrape': 'grab', 'extract': 'grab'}
 LONG = ('look', 'read', 'find', 'list', 'help', 'analyze', 'compare')
 # their answers hold the numbers that the next steps need
-FULL = ('summary', 'open', 'import', 'analyze', 'pivot', 'new')
+FULL = ('summary', 'open', 'import', 'analyze', 'pivot', 'new', 'query', 'form')
 OFFICE_WINDOWS = {'XLMAIN': 'excel', 'OpusApp': 'word', 'PPTFrameClass': 'slides'}
 MOST_STEPS = 40
 
@@ -31,10 +33,15 @@ EXCEL = """Excel steps, {"verb":"excel","op":...}. They work on the open workboo
 - write "rows":[["名称","数量"],["甲",3]], "at":"A1" or "new_sheet":"name", "header":["..."] | "cells":{"B2":5,"C2":"=B2*2"}. Filled cells are refused unless "overwrite":true
 - column "name":"利润率", "formula":"=[利润]/[销售额]" (whole column; [列:all] means all its cells) | sort "by":["金额 desc"] | replace "find","with","columns" | delete "where"|"columns"|"sheet"|"chart" | clear "range" | undo
 - format "columns" or "range" with "number":"percent|money|date|#,##0.00", bold, color, fill, align, width, fit, border, wrap, merge, "highlight":"scale|bars|icons|duplicate|top 10|below average|>1000|contains 退货", "dropdown":["是","否"], freeze, as_table
+- Reports with a title, several header rows, merged cells and subtotals are understood: their columns are called "1月-实际", and every step that calculates leaves the totals out and fills merged names down by itself. A unit such as 万元 is told: say it with the figures.
 - filter "where":[...], "columns", "sort", "top":10, "to":"new sheet name" (the original stays) or "in_place":true
   Conditions (all must hold, or "match":"any"): "销售额>=1000", "地区=华东|华北", "名称 包含 公司", "日期 介于 2026-01-01~2026-03-31", "备注 为空", "销售额 前10", "编号 重复"
 - clean "key","fill":{"数量":0}: a tidy copy (spaces, numbers and dates stored as text, spellings, double and empty rows) | join "with":"客户表","on":"客户编号","take":["等级"] | combine "sheets":["1月","2月"] or "folder":"桌面\\\\月报" | compare "with":"上月","on":"编号": what is new, missing or changed
-- summary "rows":["地区","日期:month"], "cols":["产品"], "values":["销售额:sum","单价:avg","*"], share, growth, running (true), "ratios":{"毛利率":"=1-[成本]/[销售额]","单均":"=[销售额]/[*]"} (from the totals of each group; they need these columns, or "*" for the number of rows, in "values"), "where","sort","top". Dates: day week month quarter year weekday; numbers: "年龄:10" = steps of 10. Calculations: sum avg count distinct max min median std | pivot: the same as Excel's own pivot table, with "slicers":["产品"]
+- summary "rows":["地区","日期:month"], "cols":["产品"], "values":["销售额:sum","单价:avg","*"], share, growth (环比: against the period before), yoy (同比: against the same period a year before), running (累计) (each true), "ratios":{"毛利率":"=1-[成本]/[销售额]","单均":"=[销售额]/[*]"} (from the totals of each group; they need these columns, or "*" for the number of rows, in "values"), "where","sort","top" (with two columns in "rows" also "per":"地区" = the first ones in every 地区, or "per":"all"). Dates: day week month quarter year weekday; numbers: "年龄:10" = steps of 10. Calculations: sum avg count distinct max min median std | pivot: the same as Excel's own pivot table, with "slicers":["产品"]
+- query "sql":"SELECT ... FROM 订单 o JOIN 客户 c ON ..." for everything that summary cannot do: several tables, ranks in groups, conditions on sums, running sums. SQLite that only reads; tables are the sheets, columns their headers (names with signs in double quotes: "1月-实际"), days are texts like '2026-03-31'. Also year(d) month(d) quarter(d) ym(d) yq(d) median(x) stdev(x), window functions, WITH. The answer goes to a new sheet ("to"). Give every column a name with AS
+- unpivot "columns":["1月","2月"],"names":["月份"],"value":"销售额": columns become rows, "names":["月份","指标"] splits "1月-实际" | spread "rows":["门店"],"cols":"月份","value":"销售额": the way back | split "by":"部门","into":"sheets" or "files" ("to":"桌面\\\\各部门","name":"{部门}-三月"): one sheet or file for each
+- form: the user's own form, filled in a copy, its formulas and looks kept: "path":"桌面\\\\报销单.xlsx" or "sheet":"模板", "values":{"部门":"市场部","E3":"2026-03-31"} (beside the cell with this word, or {{部门}}), "from":"明细" (a sheet; its rows go below the headers of the same name, "map":{"金额":"报销金额"} for others), "to". "each":true makes one form for every row of "from"
+- An option that a step does not know is refused. Then do it another way, or say openly that it cannot be done
 - chart "kind","x","y":["销售额:sum"],"by" (one series per value),"where","top","title","on":"sheet","at":"H2". Kinds: column bar stacked stacked100 stackedbar line area stackedarea pie doughnut radar combo pareto histogram box scatter bubble waterfall funnel heatmap gantt ("x":"任务","y":["开始","结束"]). Without "kind" the fitting one is taken. Change one: "change":"its title" with title, kind, labels, legend, at, width, height
 - relation: boxes and lines, "edges":[["甲","乙","关系"]] or two columns "from":"供应商","target":"产品","weight":"金额"; "kind": network, tree (organisation), flow (steps, decisions), layers, "title"
 - analyze "values":["销售额"],"by":["地区","产品"]: a finished page with key figures, findings, charts and their tables. The best first step for "分析一下"
@@ -60,7 +67,7 @@ GRAB = """{"verb":"grab"}: everything that a window or web page holds, also what
 MANUALS = {'excel': EXCEL, 'word': WORD, 'slides': SLIDES, 'files': FILES, 'grab': GRAB}
 _ABOUT = {
     'excel': re.compile(r'excel|表格|工作簿|工作表|数据|图表|柱状图|折线图|饼图|条形图|散点|热力图|甘特|透视|筛选|排序|汇总|统计|求和|平均|公式|单元格|关系图|流程图|架构图|组织图|占比|同比|环比|对比|去重|清洗|合并|分析'
-                        r'|报表|台账|名单|\bcsv\b|xlsx?|表里|这张表|列出来|集計|グラフ|データ|\b(?:spreadsheet|chart|table|data|pivot|filter|sum|average|analy[sz]e|diagram)\b', re.I),
+                        r'|报表|台账|名单|拆分|拆成|报销|填表|填报|横表|竖表|排名|前几名|\bcsv\b|xlsx?|表里|这张表|列出来|集計|グラフ|データ|\b(?:spreadsheet|chart|table|data|pivot|filter|sum|average|analy[sz]e|diagram)\b', re.I),
     'word': re.compile(r'word|文档|docx?|文章|报告|总结|公文|通知|合同|简历|信函|论文|方案|纪要|写一[篇份]|文書|レポート|\b(?:document|report|letter|contract|resume|essay)\b', re.I),
     'slides': re.compile(r'ppt|幻灯片|演示|汇报|课件|スライド|プレゼン|\b(?:slides?|presentation|deck)\b', re.I),
     'files': re.compile(r'文件|文件夹|目录|桌面|下载|整理|重命名|改名|压缩|解压|备份|归类|批量|照片|图片|pdf|フォルダ|ファイル|\b(?:files?|folders?|rename|zip|unzip|downloads?|desktop)\b', re.I),
@@ -201,6 +208,13 @@ class Work:
             self.used = [k for k in self.used if k != verb] + [verb]
         return str(tool.do(step))
 
+    def _shared(self, kind, step, given):
+        """What stands beside "steps" counts for the first of them, as far as that step can use it."""
+        name = str(step.get('op') or '').strip().lower()
+        module = sys.modules.get(type(getattr(self, kind)).__module__)
+        there = options.known(kind, getattr(module, 'ALIASES', {}).get(name, name))
+        return {k: v for k, v in given.items() if there is None or k in there}
+
     def steps(self, verb, args):
         """Runs on the automation thread. Returns the results; raises OfficeError that tells what was done before."""
         listed = args.get('steps')
@@ -223,7 +237,9 @@ class Work:
                 raise OfficeError(f'Step {n} has the unknown verb "{kind}"')
             step = {k: v for k, v in step.items() if k != 'verb'}
             try:
-                got = self._one(kind, {**(shared if kind == verb and n == 1 else {}), **step})
+                if kind == verb and n == 1:
+                    step = {**self._shared(kind, step, shared), **step}
+                got = self._one(kind, step)
             except OfficeError as error:
                 raise OfficeError(f'Step {n} of {len(listed)} ({short(step, 90)}) failed: {error}'
                                   + (f'. Steps 1-{n - 1} are done: ' + ' // '.join(told) if told else '')) from None
@@ -352,7 +368,8 @@ _DOING = {
               'calc': '计算', 'check': '检查公式和图表', 'write': '写入数据',
               'column': '加一列计算', 'sort': '排序', 'replace': '批量替换', 'delete': '删除数据', 'clear': '清空单元格', 'format': '设置格式',
               'filter': '筛选数据', 'clean': '清洗数据', 'join': '按编号合并两张表',
-              'combine': '汇总多张表', 'compare': '对比两张表', 'summary': '分类汇总', 'pivot': '做数据透视表', 'chart': '画图表',
+              'combine': '汇总多张表', 'compare': '对比两张表', 'summary': '分类汇总', 'query': '多表联合计算',
+              'unpivot': '把横表转成竖表', 'spread': '把竖表转成横表', 'split': '按类别拆开', 'form': '填写固定表格', 'pivot': '做数据透视表', 'chart': '画图表',
               'relation': '画关系图', 'analyze': '做数据分析', 'save': '保存表格', 'export': '导出', 'undo': '撤销上一步'},
     'word': {'new': '写文档', 'open': '打开文档', 'look': '看文档结构', 'read': '读文档', 'add': '往文档里加内容', 'replace': '替换文字',
              'table': '改表格', 'fill': '按名单批量生成文档', 'save': '保存文档', 'export': '导出文档', 'undo': '撤销上一步'},

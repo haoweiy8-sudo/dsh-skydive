@@ -8,6 +8,7 @@ import re
 import time
 
 import com
+import options
 import tables
 from com import OfficeError
 
@@ -301,6 +302,7 @@ class Grab:
     # -- the step --------------------------------------------------------------------------------------
     def do(self, args):
         """{"what":"table"|"text"|"links", "window":"title", "table":2, "to":"excel", "sheet":"name", "contains":"words", "start":0}"""
+        options.check('grab', '', args)
         root = self.window(str(args.get('window') or args.get('into') or ''))
         if not root:
             raise OfficeError('Say which window: "window":"its title"')

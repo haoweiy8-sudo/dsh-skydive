@@ -14,6 +14,8 @@ import time
 import com
 from com import OfficeError, rgb, tint
 import graphs
+import reports
+import reshape
 import tables
 from tables import DataError, blank, is_number, show, truthy
 
@@ -132,7 +134,7 @@ def heading(summary, share=False):
     return f'{words}的' + (values.removesuffix('合计') + '占比' if share else values)
 
 
-class Excel:
+class Excel(reshape.Reshaping):
     """What one task does in Excel. `permit(reason, detail)` asks the user; `words` is what the user has asked for."""
 
     def __init__(self, permit=lambda reason, detail: None, words=lambda: '', home=None, allowed=None, outputs=None):
@@ -142,6 +144,7 @@ class Excel:
         self.app, self.book, self.source = None, None, None
         self.worked = {}  # workbook -> the request that used it last
         self.steps, self.saved, self.made = [], set(), set()  # undo steps; copied workbooks; sheets of this task
+        self.notes, self.flat, self.formats = [], {}, {}  # what the model must tell; reports -> the sheet with their plain list
         self._step, self.known = None, []  # the last tables, so that they need not be examined again
 
     # -- finding the program, the workbook and the sheet ------------------------------------------------
@@ -266,14 +269,126 @@ class Excel:
                 self.formats[c - region[2]] = look
                 if is_date_format(look):
                     dates.append(c)
-        table = tables.read_table(values, region=region, offset=(row - 1, col - 1), dates=dates)
+        table = tables.read_table(self._day_heads(sheet, values, region, row, col), region=region, offset=(row - 1, col - 1), dates=dates,
+                                  merged=self.merged(sheet, row, col, len(values), max(map(len, values))))
         if not table.rows:
             raise OfficeError(f'The table on "{sheet.Name}" has a header but no rows')
         table.where = str(sheet.Name)
+        if not table.unit and region[0]:  # an empty row lies between "单位：万元" and the table
+            table.unit = reports.unit_in([v for line in values[max(0, region[0] - 8):region[0]] for v in line if isinstance(v, str)])
         self.source = table.where
         self.others = len(found) - 1 if not area else 0
         self.known = [k for k in self.known if k[0] != key][-2:] + [(key, values, table, self.formats)]
         return sheet, table
+
+    @staticmethod
+    def _day_heads(sheet, values, region, row, col):
+        """The values with real days in a header written the way Excel shows them. A header it is when all numbers of the row
+        are days and the row below holds no days there."""
+        out = values
+        for r in range(region[0], min(region[0] + 8, region[1] - 1)):
+            there = [c for c in range(region[2], region[3]) if is_number(values[r][c])]
+            if (len(there) < 2 or len(there) > 400 or not all(36526 <= values[r][c] <= 55153 for c in there)
+                    or any(is_number(values[r + 1][c]) and 36526 <= values[r + 1][c] <= 55153 for c in there)):
+                continue
+            cells = [sheet.Cells(row + r, col + c) for c in there]
+            if all(is_date_format(cell.NumberFormat) for cell in cells):
+                out = list(out)
+                out[r] = list(values[r])
+                for c, cell in zip(there, cells):
+                    shown = str(cell.Text).strip()
+                    out[r][c] = tables.Title(shown if shown.strip('#') else show(values[r][c], 'date'))
+        return out
+
+    def merged(self, sheet, row, col, high, wide):
+        """The areas of merged cells in a block as (top, left, bottom, right), counted from its first cell. Most sheets have
+        none, and one question tells that; else the block is halved until each area is found."""
+        out, stack, until = set(), [(0, 0, high - 1, wide - 1)], time.monotonic() + 8
+        while stack:
+            a, b, c, d = stack.pop()
+            area = sheet.Range(address(row + a, col + b, row + c, col + d))
+            state = area.MergeCells
+            if state is not None and not state:
+                continue
+            if state:
+                one = area.Cells(1, 1).MergeArea
+                top, left = int(one.Row) - row, int(one.Column) - col
+                low, right = top + int(one.Rows.Count) - 1, left + int(one.Columns.Count) - 1
+                out.add((top, left, low, right))
+                if right < d:
+                    stack.append((a, right + 1, c, d))
+                if low < c:
+                    stack.append((low + 1, b, c, min(right, d)))
+            elif c - a >= d - b:
+                stack += [(a, b, (a + c) // 2, d), ((a + c) // 2 + 1, b, c, d)]
+            else:
+                stack += [(a, b, c, (b + d) // 2), (a, (b + d) // 2 + 1, c, d)]
+            com.check()
+            if time.monotonic() > until:
+                self.notes.append(f'"{sheet.Name}" has too many merged cells to look at all of them; names under merged cells may be missing. Give a smaller "range"')
+                break
+        return sorted(out)
+
+    def list_of(self, args, book=None):
+        """Like `table`, for steps that calculate: a report becomes a plain list, with its totals left out and its merged names
+        filled down. What was done is told with the answer."""
+        sheet, table = self.table(args, book)
+        self._tell_levels(table)
+        if not reports.needs_work(table):
+            return sheet, table
+        flat, told, wrong = reports.flatten(table)
+        self._tell_report(table, told, wrong)
+        if not flat.rows:
+            raise OfficeError(f'"{table.where}" holds only totals')
+        return sheet, flat
+
+    def _tell_levels(self, table):
+        if warning := reports.levels(table):
+            self.notes.append(warning)
+
+    def _tell_report(self, table, told, wrong):
+        if told:
+            self.notes.append(f'"{table.where}" is a report, worked on as a plain list: ' + '; '.join(told))
+        if wrong:
+            self.notes.append(f'WRONG TOTALS in the report "{table.where}", tell the user: ' + '; '.join(wrong[:6])
+                              + (f' and {len(wrong) - 6} more' if len(wrong) > 6 else ''))
+
+    def data(self, args, book=None):
+        """Like `list_of`, for results that stay linked to their cells: the plain list gets a sheet of its own."""
+        sheet, table = self.table(args, book)
+        self._tell_levels(table)
+        if not reports.needs_work(table):
+            return sheet, table
+        book = sheet.Parent
+        key, state = (self.book, table.where, table.top, table.left), hash(repr((table.names, table.rows)))
+        flat, told, wrong = reports.flatten(table)
+        names = [str(book.Worksheets(i).Name) for i in range(1, book.Worksheets.Count + 1)]
+        old = self.flat.get(key)
+        self._tell_report(table, told, wrong)
+        if not flat.rows:
+            raise OfficeError(f'"{table.where}" holds only totals')
+        if not (old and old[0] == state and old[1] in names):
+            made = self.new_sheet(book, f'{table.where[:24]}-明细', show_it=False)
+            made.Activate()
+            self.write_table(made, flat.names, flat.rows, flat)
+            self.origin(made, f'来源：{self.span(table).replace("$", "")}\n' + '；'.join(told))
+            old = self.flat[key] = state, str(made.Name)
+            self.notes.append(f'The plain list is on the new sheet "{made.Name}"; the report itself is unchanged')
+        return self.table({'sheet': old[1]}, book)
+
+    def notes_told(self):
+        """What belongs to the answer of a step besides its result."""
+        out, self.notes = list(dict.fromkeys(self.notes)), []
+        return ''.join(f'\nNOTE: {n}' for n in out)[:1500]
+
+    @staticmethod
+    def origin(sheet, text):
+        """Where the figures of a sheet come from, as a note on its first cell, where it disturbs no calculation."""
+        try:
+            note = sheet.Range('A1').AddComment(str(text)[:900])
+            note.Shape.TextFrame.AutoSize = True
+        except Exception:
+            pass  # the answer names the source as well
 
     def _remember(self, book, sheet, table, rows):
         """A table just written needs no second analysis: it holds as long as the sheet shows the same values."""
@@ -471,7 +586,9 @@ class Excel:
                 settings = {k: getattr(app, k) for k in ('ScreenUpdating', 'EnableEvents', 'DisplayAlerts')}
                 # no macro of the workbook runs meanwhile
                 app.ScreenUpdating = app.EnableEvents = app.DisplayAlerts = False
-            return step(args)
+            self.notes = []
+            told = step(args)
+            return told + self.notes_told()
         except (OfficeError, com.Declined):
             raise
         except DataError as error:
@@ -720,6 +837,22 @@ class Excel:
         out = [f'Table on "{table.where}": {self.span(table, sheet=False).replace("$", "")}, {total:,} rows'
                + ('' if table.head else ', no header, so the columns got names')
                + (f', {table.totals} total rows below are left out' if table.totals else '')]
+        needs, wrong = reports.needs_work(table), []
+        if needs or table.below:
+            flat, _, wrong = reports.flatten(table)
+        if needs:
+            inside, joined = len(reports.totals_inside(table)) + table.totals, sum(m[2] > m[0] for m in set(table.merged.values()))
+            out.append('This is a report: ' + ', '.join(filter(None, [
+                f'{table.head} header rows, joined to names like "{next((n for n in table.names if "-" in str(n)), table.names[-1])}"' if table.head > 1 else '',
+                f'{inside} total rows' if inside else '', f'{joined} merged names' if joined else '']))
+                       + '. Steps that calculate (summary, chart, filter, query, ...) leave the totals out and fill the names down by themselves; the figures below are without the totals')
+            table = flat
+        if table.unit:
+            out.append(f'The figures are in {table.unit}')
+        if warning := reports.levels(table):
+            out.append(warning)
+        if wrong:
+            out.append('WRONG TOTALS in this table, tell the user: ' + '; '.join(wrong[:6]))
         for column in table.columns[:40]:
             values = table.values(column.name)
             text = f'- {column.name}: {"empty" if column.kind == "empty" else column.role if column.kind == "number" and column.role != "group" else column.kind}'
@@ -753,14 +886,14 @@ class Excel:
     def op_read(self, args):
         """Cells as text. With "where" or "columns" only what fits."""
         if args.get('where') or args.get('columns') or args.get('rows'):
-            _, table = self.table(args)
+            _, table = self.list_of(args)
             picked = tables.select(table, args.get('where'), any_of(args))
             cols = [table.index(n) for n in tables._as_list(args.get('columns'))] or range(len(table.names))
             start = max(0, int(tables.to_number(args.get('from') or 1) or 1) - 1)
             most = min(ROWS_BACK, int(tables.to_number(args.get('rows')) or ROWS_BACK),
                        CELLS_BACK // max(1, len(cols)) or 1)
             lines = ['row | ' + ' | '.join(table.names[c] for c in cols)]
-            lines += [f'{table.top + 1 + r} | '
+            lines += [f'{table.places[r] if table.places else table.top + 1 + r} | '
                       + ' | '.join(_cut(show(table.rows[r][c], table.columns[c].kind), 60) for c in cols)
                       for r in picked[start:start + most]]
             more = len(picked) - start - most
@@ -1021,6 +1154,8 @@ class Excel:
         by = tables._as_list(args.get('by') or args.get('col') or args.get('column'))
         if not by:
             raise OfficeError('Say what to sort by: "by":["销售额 desc"]')
+        if reports.needs_work(table):
+            raise OfficeError('Not sorted: this is a report with subtotals or merged cells, and sorting would tear it apart. Use {"op":"filter","sort":[...]} to get a sorted list on a sheet of its own')
         first, last = table.top + 1, table.top + len(table.rows)
         area = sheet.Range(address(first, table.left + 1, last, table.left + len(table.names)))
         if wrong := self._misnamed(table):
@@ -1110,6 +1245,8 @@ class Excel:
             return f'Deleted the chart "{args["chart"]}"'
         if args.get('where'):
             sheet, table = self.table(args, book)
+            if reports.needs_work(table):
+                raise OfficeError('Nothing was deleted: this is a report with subtotals or merged cells, and they would be wrong afterwards. Use {"op":"filter"} with the opposite condition to get a clean list')
             picked = tables.select(table, args['where'], any_of(args))
             if not picked:
                 return 'No row meets the condition; nothing was deleted'
@@ -1310,12 +1447,17 @@ class Excel:
     # -- steps: tables from tables ---------------------------------------------------------------------
     def op_filter(self, args):
         """The rows that meet the conditions, on a sheet of their own, or hidden in place with Excel's own filter."""
-        sheet, table = self.table(args)
+        here = truthy(args.get('in_place'))
+        sheet, table = self.table(args) if here else self.list_of(args)
+        if here and reports.needs_work(table):
+            raise OfficeError('This is a report with subtotals or merged cells, so Excel would hide the wrong rows. Leave "in_place" out to get a list on a new sheet')
+        if here and (lost := [k for k in ('columns', 'sort', 'top') if args.get(k)]):
+            raise OfficeError(f'"in_place" only hides rows, so {", ".join(lost)} is not possible with it. Leave "in_place" out to get a new sheet')
         wanted = [c if isinstance(c, tables.Condition) else tables.condition(c, table.names)
                   for c in tables._as_list(args.get('where'))]
         picked = tables.select(table, wanted, any_of(args))
         words = ('或' if any_of(args) else '，').join(map(str, wanted)) or '全部'
-        if truthy(args.get('in_place')):
+        if here:
             return self._filter_here(sheet, table, wanted, picked, words, any_of(args))
         cols = [table.index(n) for n in tables._as_list(args.get('columns'))] or list(range(len(table.names)))
         rows = [table.rows[r] for r in picked]
@@ -1386,7 +1528,7 @@ class Excel:
 
     def op_clean(self, args):
         """A tidy copy: trimmed, real numbers and dates, one spelling per name, no empty, repeated or total rows."""
-        sheet, table = self.table(args)
+        sheet, table = self.list_of(args)
         rows, done = tables.tidy_rows(table, duplicates=args.get('duplicates', True) is not False, key=args.get('key'),
                                       fill=args.get('fill') if isinstance(args.get('fill'), dict) else None,
                                       drop_missing=args.get('drop_missing'))
@@ -1408,9 +1550,9 @@ class Excel:
             raise OfficeError('Say which table to add: "with":"客户表"')
         spec = other if isinstance(other, dict) else {'sheet': other}
         mine = args.get('sheet') or self.source
-        _, right = self.table(spec, book)
+        _, right = self.list_of(spec, book)
         looks_right = dict(self.formats)
-        _, left = self.table({**args, 'sheet': mine}, book)
+        _, left = self.list_of({**args, 'sheet': mine}, book)
         names, rows, facts = tables.join(left, right, args.get('on'), args.get('right_on'),
                                          args.get('take') or args.get('columns'),
                                          str(args.get('keep') or 'left').lower())
@@ -1438,12 +1580,12 @@ class Excel:
         if not other:
             raise OfficeError('Say what to compare with: "with":"上月" (a sheet), and "on":"编号" (the column that identifies a row)')
         if isinstance(other, dict) and other.get('book'):
-            _, right = self.table({'sheet': other.get('sheet'), 'range': other.get('range')},
+            _, right = self.list_of({'sheet': other.get('sheet'), 'range': other.get('range')},
                                   self.attach(other['book']))
             book = self.attach(args.get('book') or self.book)
         else:
-            _, right = self.table(other if isinstance(other, dict) else {'sheet': other}, book)
-        _, left = self.table({**args, 'sheet': args.get('sheet') or self.source}, book)
+            _, right = self.list_of(other if isinstance(other, dict) else {'sheet': other}, book)
+        _, left = self.list_of({**args, 'sheet': args.get('sheet') or self.source}, book)
         names, rows, facts = tables.compare(left, right, args.get('on'), args.get('columns'))
         told = f'"{left.where}" against "{right.where}": {facts["same"]:,} rows the same, {facts["changed"]:,} changed, {facts["left"]:,} only in "{left.where}", {facts["right"]:,} only in "{right.where}"'
         if facts['twice']:
@@ -1479,7 +1621,12 @@ class Excel:
                 for path in files:
                     try:
                         if path.suffix.lower() == '.csv':
-                            parts.append((path.stem, tables.read_table(tables.parse_text(tables.decode(path.read_bytes())))))
+                            table = tables.read_table(tables.parse_text(tables.decode(path.read_bytes())))
+                            if reports.needs_work(table):
+                                table, told, wrong = reports.flatten(table)
+                                table.where = path.name
+                                self._tell_report(table, told, wrong)
+                            parts.append((path.stem, table))
                             continue
                         opened = any(str(b.FullName).lower() == str(path).lower() for _, b in self._books())
                         if opened:
@@ -1487,7 +1634,7 @@ class Excel:
                         book = self._open(path, reading=True)
                         try:
                             before, self.book = self.book, str(book.FullName)
-                            parts.append((path.stem, self.table({'sheet': args.get('sheet')
+                            parts.append((path.stem, self.list_of({'sheet': args.get('sheet')
                                     or str(book.Worksheets(1).Name)}, book)[1]))
                         finally:
                             self.book = before
@@ -1506,7 +1653,7 @@ class Excel:
                       else [str(self.sheet(book, n).Name) for n in wanted])
             for name in sheets:
                 try:
-                    parts.append((name, self.table({'sheet': name}, book)[1]))
+                    parts.append((name, self.list_of({'sheet': name}, book)[1]))
                 except (OfficeError, DataError) as error:
                     skipped.append(f'{name} ({error})')
         if not parts:
@@ -1625,17 +1772,22 @@ class Excel:
 
     def op_summary(self, args):
         """A summary table: groups in rows, optionally a second column across, totals, shares, growth and running sums."""
-        sheet, table = self.table(args)
+        sheet, table = self.data(args)
         rows = args.get('rows') or args.get('by') or args.get('group')
         values = args.get('values') or args.get('value') or args.get('y')
+        flags = [f for f in ('share', 'growth', 'yoy', 'running') if truthy(args.get(f))]
+        if flags and (args.get('cols') or args.get('columns')):
+            raise OfficeError(f'{", ".join(flags)} is not possible together with "cols". Put both columns in "rows", or ask with {{"op":"query"}}')
         summary = tables.summarize(table, rows, values or [], args.get('cols') or args.get('columns'),
                                    where=args.get('where'), any_of=any_of(args),
-                                   sort=args.get('sort') or ('key' if truthy(args.get('growth')) else None),
-                                   top=tables.to_number(args.get('top')), others=truthy(args.get('others')))
+                                   sort=args.get('sort') or ('key' if {'growth', 'yoy'} & set(flags) else None),
+                                   top=tables.to_number(args.get('top')), others=truthy(args.get('others')), per=args.get('per'))
         if not summary.groups:
             raise OfficeError('No row meets the conditions')
         if len(summary.groups) > 5000 or len(summary.columns) > 200:
             raise OfficeError(f'That gives {len(summary.groups):,} rows and {len(summary.columns)} columns. Group by something with fewer values')
+        beside = [part for flag in flags for part in self._beside(summary, table, flag)]  # refused before a sheet is made
+        checked = self._add_up(summary, table, args)
         made = self.new_sheet(sheet.Parent,
                               args.get('to') or args.get('new_sheet')
                               or ('、'.join(k.column for k in summary.keys) + '汇总'))
@@ -1643,19 +1795,12 @@ class Excel:
         keys, bottom = len(summary.keys), count + 1
         additive = all(m.how in ('sum', 'count') for m in summary.measures)
         extra = wide
-        for flag, title, look, text in (('share', '占比', '0.0%', '=IFERROR({c}{r}/SUM({c}$2:{c}${e}),"")'),
-                                        ('growth', '环比', '0.0%;[Red]-0.0%', '=IFERROR({c}{r}/{c}{p}-1,"")'),
-                                        ('running', '累计', self.look_of(table, summary.measures[0].column),
-                                         '=SUM({c}$2:{c}{r})')):
-            if truthy(args.get(flag)) and not summary.columns:
-                for n in range(len(summary.measures) if flag != 'running' else 1):
-                    extra += 1
-                    c = letters(keys + 1 + n)
-                    self.put(made, 1, extra, [[summary.measures[n].title + title]])
-                    self.put(made, 2, extra, [[None if flag == 'growth' and r == 2
-                                               else text.format(c=c, r=r, p=r - 1, e=bottom)]
-                                               for r in range(2, bottom + 1)], live=True)
-                    made.Range(address(2, extra, bottom, extra)).NumberFormat = look
+        for n, title, look, lines in beside:
+            extra += 1
+            c = letters(keys + 1 + n)
+            self.put(made, 1, extra, [[summary.measures[n].title + title]])
+            self.put(made, 2, extra, [[text and text.format(c=c, r=r, e=bottom)] for r, text in enumerate(lines, 2)], live=True)
+            made.Range(address(2, extra, bottom, extra)).NumberFormat = look
         ratios, more = args.get('ratios') or args.get('calc') or {}, []
         if ratios and (summary.columns or not isinstance(ratios, dict)):
             raise OfficeError('"ratios" is {"name":"=[a]/[b]"} and works without "cols"')
@@ -1683,7 +1828,7 @@ class Excel:
         if extra > wide:
             self.dress(made, 1, 1, bottom, extra)
         if with_total:
-            line = (['合计'] + [None] * (keys - 1)
+            line = (['以上合计' if summary.cut else '合计'] + [None] * (keys - 1)
                     + [f'=SUM({letters(c)}2:{letters(c)}{bottom})' for c in range(keys + 1, wide + 1)])
             self.put(made, bottom + 1, 1, [line], live=True)
             for c in range(keys + 1, wide + 1):
@@ -1709,8 +1854,10 @@ class Excel:
                 line = [r[keys + n] for r in body]
                 if m.how not in ('sum', 'count') or not all(map(is_number, line)) or min(line) < 0 or not sum(line):
                     continue
-                names, total = [' '.join(show(v) for v in r[:keys]) for r in body], sum(line)
+                names, total = [' '.join(show(v) for v in r[:keys]) for r in body], summary.whole.get(n) or sum(line)
                 if keys == 1 and summary.keys[0].unit in ('day', 'week', 'month', 'quarter', 'year'):
+                    if any(a[0][3] != b[0][2] for a, b in zip([*summary.groups], [*summary.groups][1:])):
+                        continue  # a month without data in between, or another order: the change would be one over several months
                     ends.append(f'{head[keys + n]}: total {show(total)}; change from the one before: '
                                 + ', '.join(f'{k} {b / a - 1:+.2%}' for k, a, b in zip(names[1:], line, line[1:]) if a))
                 else:
@@ -1722,17 +1869,105 @@ class Excel:
                 if len(line) > 2:
                     top, low = max(line, key=lambda v: v[0]), min(line, key=lambda v: v[0])
                     ends.append(f'{head[c]}: highest {top[1]} ({said(top[0], c)}), lowest {low[1]} ({said(low[0], c)})')
-        return (f'Summary on the new sheet "{made.Name}": {count} groups, '
+        if summary.cut:
+            ends.insert(0, f'{summary.cut} smaller groups are not shown; all of them together: '
+                        + ', '.join(f'{summary.measures[n].title} {show(v)}' for n, v in summary.whole.items()))
+        for n, key in enumerate(summary.keys):
+            if any(g[n][1] == tables.EMPTY for g in summary.groups):
+                ends.append(f'Rows without {key.column} are in the group {tables.EMPTY}. If they belong to the name above them, make a clean copy first: {{"op":"clean","fill":{{"{key.column}":"previous"}}}}')
+        self.origin(made, f'来源：{self.span(table).replace("$", "")}' + (f'\n条件：{conditions_text(args, table)}' if args.get('where') else ''))
+        ends += checked
+        return (f'Summary on the new sheet "{made.Name}": {count} groups of "{table.where}", '
                 + ('linked to the data by formulas' if live else 'as fixed values')
                 + (f', where {conditions_text(args, table)}' if args.get('where') else '')
                 + '\n' + ' | '.join(map(str, head))[:300] + '\n' + '\n'.join(shown)[:2600]
                 + (f'\n... {len(body) - MOST_SHOWN} more, get them with {{"op":"read","sheet":"{made.Name}"}}'
                    if len(body) > MOST_SHOWN else '')
-                + ('\n' + '\n'.join(ends[:8]) if ends else ''))
+                + ('\n' + '\n'.join(ends[:10]) if ends else ''))
+
+    @staticmethod
+    def _beside(summary, table, flag):
+        """[(measure, title, number format, a formula for each row or None)] for shares, changes and running sums."""
+        names, last = list(summary.groups), summary.keys[-1]
+        fits = [n for n, m in enumerate(summary.measures) if m.how in ('sum', 'count') or flag in ('growth', 'yoy')]
+        if not fits:
+            raise OfficeError(f'"{flag}" needs a sum or a count, not {", ".join(m.title for m in summary.measures)}')
+        if flag == 'share':
+            return [(n, '占比', '0.0%', [f'=IFERROR({{c}}{{r}}/{summary.whole[n]!r},"")' if summary.cut
+                                       else '=IFERROR({c}{r}/SUM({c}$2:{c}${e}),"")'] * len(names)) for n in fits]
+        if flag == 'running':
+            starts, seen = [], {}
+            for r, name in enumerate(names, 2):
+                if name[:-1] in seen and names[r - 3][:-1] != name[:-1]:
+                    raise OfficeError('"running" needs the groups one after the other. Leave "sort" out, or group by one column')
+                starts.append(seen.setdefault(name[:-1], r))
+            return [(n, '累计', Excel.look_of_measure(table, summary.measures[n]), [f'=SUM({{c}}${s}:{{c}}{{r}})' for s in starts]) for n in fits]
+        years, title = flag == 'yoy', '同比' if flag == 'yoy' else '环比'
+        if last.unit in ('weekday', 'hour') or last.step or years and last.unit == 'week':
+            raise OfficeError(f'"{flag}" needs months, quarters, years or days, for example "rows":["日期:month"]')
+        spots, before = {}, []
+        for r, name in enumerate(names, 2):
+            order, label, low, high = name[-1]
+            if last.unit:
+                if low is None:  # rows without a date
+                    before.append(None)
+                    continue
+                here, prior = low, tables._add_months(low, -12) if years else None
+                if not years:
+                    prior = {'day': low - 1, 'week': low - 7}.get(last.unit)
+                    prior = tables._add_months(low, -{'month': 1, 'quarter': 3, 'year': 12}[last.unit]) if prior is None else prior
+            elif is_number(label) and float(label).is_integer():
+                here, prior = (None, int(label), '年'), (None, int(label) - 1, '年')
+                if not (1900 <= label <= 2100 or 1 <= label <= 53 and not years):
+                    raise OfficeError(f'"{flag}" needs a column of time as the last one in "rows", and {last.column} is none')
+            else:
+                here = reports.period(label)
+                if here is None and label != tables.EMPTY:
+                    raise OfficeError(f'"{flag}" needs a column of time as the last one in "rows", and "{show(label)}" in {last.column} is none')
+                prior = here and reports.earlier(here, years)
+            spots[name[:-1], here] = r
+            before.append((name[:-1], prior) if prior is not None else None)
+        lines = [spots.get(b) for b in before]
+        if not any(lines):
+            raise OfficeError(f'There is nothing to compare with: no {"same period a year before" if years else "period before"} is among the rows'
+                              + (' (the periods do not tell their year)' if years and not last.unit else '') + '. Leave it out, or widen "where"')
+        return [(n, title, '0.0%;[Red]-0.0%', [p and f'=IF(N({{c}}{p})>0,{{c}}{{r}}/{{c}}{p}-1,"")' for p in lines]) for n in fits]
+
+    @staticmethod
+    def look_of_measure(table, measure):
+        numbers = [] if measure.how == 'count' or measure.column == '*' else [v for v in tables.numbers_of(table, measure.column) if v is not None]
+        return '#,##0' if all(float(v).is_integer() for v in numbers) else '#,##0.00'
+
+    @staticmethod
+    def _add_up(summary, table, args):
+        """The second way to the same totals: straight down the column, without groups. Cells that are no numbers are told."""
+        rows, good, left = [r for r in tables.select(table, args.get('where'), any_of(args)) if not all(map(blank, table.rows[r]))], [], []
+        for n, m in enumerate(summary.measures):
+            if m.column == '*' or m.how == 'count':
+                straight = len(rows) if m.column == '*' else sum(not blank(table.rows[r][table.index(m.column)]) for r in rows)
+            else:
+                i, numbers = table.index(m.column), []
+                for r in rows:
+                    number = tables.to_number(table.rows[r][i])
+                    if number is not None:
+                        numbers.append(number)
+                    elif not blank(table.rows[r][i]):
+                        left.append(f'{address(table.top + 1 + r, table.left + 1 + i)} ({show(table.rows[r][i])[:20]})')
+                straight = math.fsum(numbers)
+            if m.how not in ('sum', 'count'):
+                continue
+            groups = summary.whole.get(n) if summary.cut else math.fsum(v for (_, _, k), v in summary.cells.items() if k == n and v is not None)
+            if abs(groups - straight) > 1e-6 * max(1, abs(straight)):
+                raise OfficeError(f'Nothing was written: the groups add up to {show(groups)}, but the column {m.title} to {show(straight)}')
+            good.append(f'{m.title} {show(tables.clean_float(straight))}')
+        left = list(dict.fromkeys(left))
+        return ([f'Checked: all groups together give the same as the whole column: {", ".join(good)}'] if good else []) + (
+            [f'NOT in the figures, because they are no numbers: {", ".join(left[:8])}' + (f' and {len(left) - 8} more' if len(left) > 8 else '')
+             + '. Tell the user'] if left else [])
 
     def op_pivot(self, args):
         """Excel's own pivot table, which the user can rearrange with the mouse, with slicers if wanted."""
-        sheet, table = self.table(args)
+        sheet, table = self.data(args)
         if not table.head:
             raise OfficeError('A pivot table needs a header row')
         book, functions = sheet.Parent, {'sum': -4157, 'count': -4112, 'avg': -4106, 'max': -4136, 'min': -4139,
@@ -1808,7 +2043,7 @@ class Excel:
                                 str(args.get('kind') or args.get('type') or args.get('chart') or '')).lower())
         if kind is None:
             raise OfficeError('Unknown chart. Use ' + ', '.join(sorted(set(KINDS.values()) - {''})))
-        _, table = self.table(args, book)
+        _, table = self.data(args, book)
         ys = tables._as_list(args.get('y') or args.get('values') or args.get('value'))
         x = args.get('x') or args.get('rows') or args.get('category')
         x = x[0] if isinstance(x, list) and x else x
@@ -2385,7 +2620,7 @@ class Excel:
         if not edges:
             if not args.get('from') or not args.get('to_column') and not args.get('target') and not args.get('and'):
                 raise OfficeError('Give "edges":[["张三","李四","合作"]], or two columns of the table: "from":"供应商","target":"产品" (and "weight":"金额")')
-            _, table = self.table(args)
+            _, table = self.list_of(args)
             a, b = (table.index(args['from']),
                     table.index(args.get('target') or args.get('to_column') or args.get('and')))
             label = table.index(args['label']) if args.get('label') else None
@@ -2405,7 +2640,7 @@ class Excel:
     # -- the whole analysis ----------------------------------------------------------------------------
     def op_analyze(self, args):
         """One step from a table to an analysis: figures, findings, charts and the summaries behind them."""
-        sheet, table = self.table(args)
+        sheet, table = self.data(args)
         book = sheet.Parent
         found = tables.issues(table)
         bad = [i for i in found if i[0] in ('stored as text', 'empty rows', 'duplicates', 'totals inside', 'spellings',
@@ -2693,7 +2928,8 @@ ALIASES = {'info': 'look', 'inspect': 'look', 'profile': 'look', 'describe': 'lo
            'vlookup': 'join',
            'append': 'combine', 'concat': 'combine', 'highlight': 'format', 'style': 'format', 'load': 'open',
            'save_as': 'save', 'verify': 'check', 'validate': 'check', 'remove': 'delete', 'create': 'new',
-           'add_sheet': 'write'}
+           'add_sheet': 'write', 'sql': 'query', 'select': 'query', 'melt': 'unpivot', 'to_rows': 'unpivot', 'to_columns': 'spread',
+           'split_by': 'split', 'fill_form': 'form', 'template': 'form'}
 
 
 def short(number):

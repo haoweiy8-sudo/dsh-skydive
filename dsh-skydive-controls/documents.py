@@ -191,7 +191,8 @@ class Office:
     def do(self, args):
         _, step = com.step_of(self, args, ALIASES)
         try:
-            return step(args)
+            told = step(args)
+            return told + self.sheets.notes_told() if self.sheets else told
         except (OfficeError, com.Declined):
             raise
         except DataError as error:
@@ -283,10 +284,12 @@ class Office:
             if self.sheets is None:
                 raise OfficeError('There is no Excel to take a table from')
             try:
-                _, table = self.sheets.table(given)
+                _, table = self.sheets.list_of(given)
                 picked = tables.select(table, given.get('where'), excel.any_of(given))
                 cols = [table.index(n) for n in tables._as_list(given.get('columns'))] or range(len(table.names))
                 most = int(tables.to_number(given.get('top')) or 40)
+                if len(picked) > most:
+                    self.sheets.notes.append(f'The table from "{table.where}" shows only the first {most} of {len(picked):,} rows; "top" sets another number')
                 looks = [table.columns[c].kind for c in cols]
                 made = [[show(table.rows[r][c], k) if not is_number(table.rows[r][c]) or k == 'date'
                          else self._shown(table.rows[r][c], table, c) for c, k in zip(cols, looks)]
