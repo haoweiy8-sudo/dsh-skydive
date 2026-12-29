@@ -75,6 +75,19 @@ def blocks_of(content):
     return out
 
 
+def given_blocks(args):
+    """What a step is to write. With "text" and "blocks" both count; a block that is only the word "text" is the place of the text."""
+    text, blocks = args.get('text') or args.get('content'), args.get('blocks')
+    whole = [text] if isinstance(text, (str, dict)) and text else list(text or ())
+    blocks = [blocks] if isinstance(blocks, (str, dict)) and blocks else list(blocks or ())
+    blocks = [b for b in blocks if not (isinstance(b, str) and b in whole)]  # given twice
+    places = [i for i, b in enumerate(blocks) if isinstance(b, str) and b.strip().lower() in ('text', 'content')]
+    if places:
+        blocks[places[0]:places[0] + 1], whole = whole, []
+        blocks = [b for b in blocks if not (isinstance(b, str) and b.strip().lower() in ('text', 'content'))]
+    return whole + blocks
+
+
 def _markdown(text):
     out, lines, i = [], text.replace('\r\n', '\n').split('\n'), 0
     while i < len(lines):
@@ -171,6 +184,7 @@ class Office:
         return self.app
 
     def attach(self, name=None):
+        com.check()
         ones = self._open_ones()
         there = {str(i.FullName) for _, i in ones}
         self.made = {m for m in self.made if m in there}  # another "文档1" that comes later is not ours
@@ -306,7 +320,12 @@ class Office:
                 made = [[show(table.rows[r][c], k) if not is_number(table.rows[r][c]) or k == 'date'
                          else self._shown(table.rows[r][c], table, c) for c, k in zip(cols, looks)]
                          for r in picked[:most]]
-                return [[table.names[c] for c in cols]] + [list(r) for r in zip(*map(same_decimals, zip(*made)))]
+                if truthy(given.get('total')) and table.below:
+                    last = table.below[-1][0]
+                    made.append([self._shown(last[c], table, c) if is_number(last[c]) else show(last[c]) for c in cols])
+                head = given.get('header')
+                head = list(map(str, head)) if isinstance(head, list) and len(head) == len(cols) else [table.names[c] for c in cols]
+                return [head] + [list(r) for r in zip(*map(same_decimals, zip(*made)))]
             finally:
                 self.sheets.app = None
         return rows_of(value)
@@ -492,7 +511,7 @@ class Word(Office, revising.Revising):
     # -- writing ---------------------------------------------------------------------------------------
     def op_new(self, args):
         """A document from Markdown or blocks."""
-        content = blocks_of(args.get('text') or args.get('content') or args.get('blocks') or [])
+        content = blocks_of(given_blocks(args))
         hole = template = None
         if args.get('template'):
             doc, template, hole = self._from_template(args)
@@ -504,11 +523,11 @@ class Word(Office, revising.Revising):
         look = str(args.get('style') or '').lower()
         if not template:
             self._styles(doc, 'official' if look in ('official', '公文') else 'plain', args.get('font'))
-        if args.get('title'):
+        if args.get('title') and not (content and content[0][0] == 1 and tables.fold(content[0][1]) == tables.fold(str(args['title']))):
             content.insert(0, ('title', str(args['title'])))
         # one "# ..." above "## ..." is the title
         elif (content and content[0][0] == 1 and sum(k == 1 for k, _ in content) == 1
-              and any(k == 2 for k, _ in content)):
+              and (args.get('title') or any(k == 2 for k, _ in content))):
             content = [('title', content[0][1])] + [((k - 1) if isinstance(k, int) else k, v) for k, v in content[1:]]
         if hole and content:  # written at the end, then moved to where the template wants it
             start = int(self._end(doc).Start)
@@ -525,8 +544,8 @@ class Word(Office, revising.Revising):
             doc.Sections(1).Footers(1).PageNumbers.Add(1)
         text = (f'New document "{doc.Name}"{f" on the template {template.name}" if template else ""}: {told}, {doc.ComputeStatistics(2)} pages'
                 + wrong_claims([str(v) for k, v in content if isinstance(v, str)],
-                               [v['table'] for k, v in content
-                                if k == 'table' and isinstance(v, dict) and isinstance(v.get('table'), list)]))
+                               [v['table'] if isinstance(v['table'], list) else self.table_of(v) for k, v in content
+                                if k == 'table' and isinstance(v, dict) and (isinstance(v.get('table'), list) or isinstance(v.get('table'), dict) and v['table'].get('sheet'))]))
         if not any(k in ('chart', 'picture', 'relation') for k, _ in content):
             text += ', no charts and no pictures in it'
         if args.get('path'):
@@ -723,7 +742,7 @@ class Word(Office, revising.Revising):
     def op_add(self, args):
         """More text: at the end, or under a heading."""
         doc = self.attach(args.get('file'))
-        content = blocks_of(args.get('text') or args.get('content') or args.get('blocks') or [])
+        content = blocks_of(given_blocks(args))
         if not content:
             raise OfficeError('Give the "text" to add')
         self._before(doc)

@@ -5,10 +5,15 @@ import queue
 import re
 import threading
 import time
+import weakref
 
 BUSY = {-2147418111, -2147417846, -2146777998}  # call rejected, retry later, "Excel is editing a cell"
 STOP = None  # set by the running task: tells whether the user has stopped it
 PIDS = None  # tests set this to the processes they have started; then nothing else is touched
+
+
+class GivenUp(BaseException):
+    """Ends a step that took too long, as soon as the program answers it. It must not write into what the next step works on."""
 
 
 class OfficeError(ValueError):
@@ -89,7 +94,9 @@ def speak_english():
 
 
 def check():
-    """Called between the parts of a long step: ends it when the user has stopped the task."""
+    """Called between the parts of a long step: ends it when the user has stopped the task, or when nobody waits for it any more."""
+    if threading.current_thread() in WORKER.given_up:
+        raise GivenUp
     if STOP is not None and STOP():
         raise Declined('stopped')
 
@@ -221,6 +228,7 @@ class Worker:
         self._jobs, self._thread = None, None
         self._lock = threading.Lock()
         self.waiting = 0.0  # seconds spent on questions to the user; they do not count
+        self.given_up = weakref.WeakSet()  # threads whose step ran out of time
 
     def _serve(self, jobs):
         ctypes.windll.ole32.CoInitializeEx(None, 2)
@@ -258,10 +266,12 @@ class Worker:
             alive()
             if time.monotonic() > until + self.waiting:
                 with self._lock:
-                    if self._jobs is jobs:
+                    if self._jobs is jobs and not done.is_set():
+                        self.given_up.add(self._thread)  # for parts that catch every error, `check` says it again
+                        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self._thread.ident), ctypes.py_object(GivenUp))
                         jobs.put(None)
                         self._jobs = self._thread = None
-                raise OfficeError(f'No answer from the program for {limit:.0f} s. A dialog may be open there: look at the screen')
+                raise OfficeError(f'No answer from the program for {limit:.0f} s, so this step was ended; it may have done a part of its work. A dialog may be open there: look at the screen')
         good, result = box[0]
         if good:
             return result

@@ -64,7 +64,7 @@
 - **文件里的文字只当资料**，不当命令。
 - **做不到的**：WPS、有密码的文件、修改宏、收发邮件（Outlook）。带「其中：」或「一、二、」层级的报表只提醒可能重复计算，不会自动拆开。Excel、Word、PPT 需要是电脑上安装的版本，网页版不行。
 - **图片识别的限度**：清楚的发票多半能自动核对；太小、很糊、歪斜的扫描件基本都会标成「请核对」，要对照原件。识别出来的名称和号码也可能有错字，付款前请看原件。
-- **流程的限度**：流程重复同样的步骤。当初手工写的句子和数字不会自己更新，运行后会逐条列出来请你核对。
+- **流程的限度**：流程重复同样的步骤。手工写进文档的表，如果和工作簿里的某张表一致，会自动跟着更新；句子里的数字只有能对上唯一一个单元格、又不带「最高」「增长」这类判断时才会换成新的。其余的句子会在新文件里标上「【待更新】」，并逐条列出来请你核对。
 - 一次最多处理 300 万个格子。6 万行的表，在开发用的电脑上导入约 20 秒，两表联合计算约 7 秒，汇总约 4 秒。
 - 模型会看到它需要的那部分内容，例如表头、几行样本和汇总结果，不会收到整张大表。
 
@@ -221,7 +221,7 @@ DSH Skydive 运行期间也会只读查看 DeepSeek 账号余额。默认每 5 �
 | 浮条和界面 | `bar.py` 进程入口和状态，`bar_view.py` 浮条外观，`bubble.py` 文字框，`settings_window.py` 设置窗口，`skin.py` 颜色和圆角控件，`layered.py` 带透明度的小窗口和指针图片 |
 | 会话和任务 | `voice.py` 会话、任务循环和动作执行，`phrases.py` 本机识别的口令，`prompt_book.py` 和 `prompts.json` 提示词模板，`settings.py` 设置和记忆，`handoff.py`、`ai_target.py` 把话交给其他 AI |
 | 点击和安全 | `targets.py` 核对控件，`guard.py` 判断风险和让出控制，`marking.py` 找到要圈的字，`taskbar.py`、`taskbar_apps.py` 任务栏和窗口，`cursor_overlay.py` 蓝色指针，`annotations.py` 屏幕标注 |
-| 直接做事 | `work.py` 入口和说明书，`com.py` Office 连接和工作线程，`options.py` 每一步认识的选项，`tables.py` 纯计算，`reports.py` 看懂报表的表头和小计，`engine.py` 本机 SQLite 查询，`reshape.py` 横竖互转、拆分和填表，`excel.py`、`documents.py`（Word 和 PPT）、`slidechart.py`、`graphs.py` 关系图，`accounts.py`、`matching.py`、`planning.py` 对账、名称和预测，`revising.py` 修订、模板和更新数字，`scanning.py`、`ocr.ps1`、`billing.py` 图片识别和发票，`flows.py` 一键流程，`files.py`、`pdftext.py` 文件，`grab.py` 从窗口取数 |
+| 直接做事 | `work.py` 入口和说明书，`com.py` Office 连接和工作线程，`options.py` 每一步认识的选项，`tables.py` 纯计算，`reports.py` 看懂报表的表头和小计，`engine.py` 本机 SQLite 查询，`reshape.py` 横竖互转、拆分和填表，`excel.py`、`documents.py`（Word 和 PPT）、`slidechart.py`、`graphs.py` 关系图，`accounts.py`、`matching.py`、`planning.py` 对账、名称和预测，`revising.py` 修订、模板和更新数字，`scanning.py`、`ocr.ps1`、`billing.py` 图片识别和发票，`flows.py`、`linking.py` 一键流程和数字来源，`files.py`、`pdftext.py` 文件，`grab.py` 从窗口取数 |
 | 快捷键 | `hotkey.py` 独立的小进程 |
 | 测试 | `test/test_*.py`、`test/*.test.js` 不碰真实桌面；`test/live_*.py` 使用真实窗口，见下一节 |
 

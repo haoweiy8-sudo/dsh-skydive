@@ -2,7 +2,7 @@
 
 While the steps on data and documents run, a short record of them is kept in memory. A flow is a part of this record under a
 name, in flows.json beside the settings. Running it takes the same steps with the same questions to the user as before; a flow
-is never an approval. Sentences and figures that were typed by hand last time cannot renew themselves, so they are named.
+is never an approval. Typed figures get the new values as far as they can be found (linking.py); the others are marked in the file.
 """
 from datetime import datetime
 import json
@@ -11,6 +11,7 @@ import re
 
 import com
 from com import OfficeError
+import linking
 import options
 import tables
 
@@ -314,11 +315,12 @@ class Flows:
         if old is not None:
             self.work.permit('model', f'用刚才的操作替换已有的流程「{old}」')
             self.store.drop(old)
-        self.store.put(name, {'steps': steps, 'inputs': inputs, 'saved': f'{datetime.now():%Y-%m-%d}'})
+        written = any(s['verb'] in ('word', 'slides') for s in steps) and any(s['verb'] == 'excel' for s in steps)
+        self.store.put(name, {'steps': steps, 'inputs': inputs, 'saved': f'{datetime.now():%Y-%m-%d}', 'sheets': linking.sheets_of(self.work.excel) if written else {}})
         typed = [t for s in steps for t in typed_figures(s['verb'], s['args'])]
         return (f'已保存流程「{name}」，共 {len(steps)} 步：' + '、'.join(dict.fromkeys(self.line(s) for s in steps))[:420]
                 + (f'。用到的文件：{"、".join(Path(i).name for i in inputs)}。下次说「跑一下{name}」，换文件就说「用 新文件名 跑{name}」' if inputs else f'。下次说「跑一下{name}」')
-                + (f'。注意：有 {len(typed)} 处数字是写进文字里的，以后不会自己更新，例如：{typed[0]}' if typed else ''))
+                + (f'。注意：有 {len(typed)} 处数字是写进文字里的，换数据时能对上的会更新，对不上的会在文件里标出「{linking.MARK.strip("【】")}」，例如：{typed[0]}' if typed else ''))
 
     @staticmethod
     def _sources(step):
@@ -373,7 +375,7 @@ class Flows:
         for one in inputs:
             if one not in names and not self.work.files.allowed(one).exists():
                 raise OfficeError(f'流程用到的 {Path(one).name} 不在了。说「用 新文件名 跑{name}」')
-        done, warned, files, notes, in_book = [], [], [], [], False
+        done, warned, files, notes, in_book, marked, sheets = [], [], [], [], False, 0, None
         self.running = True
         try:
             for n, step in enumerate(flow['steps'], 1):
@@ -388,6 +390,16 @@ class Flows:
                         self.work._one('excel', {'op': 'new'})
                         if now.get('op') != 'invoices':
                             now = {**now, 'again': True}
+                left = typed_figures(verb, now)
+                if verb == 'excel':
+                    sheets = None
+                elif verb in ('word', 'slides') and now.get('op') in ('new', 'add', 'replace') and (given or flow.get('sheets')):
+                    sheets = linking.sheets_of(self.work.excel) if sheets is None else sheets
+                    old_ones = flow.get('sheets') or {}
+                    same = bool(old_ones) and not dates and all(sheets.get(names.get(k, k)) == v for k, v in old_ones.items())
+                    fresh = linking.Fresh(old_ones, sheets, names, _PERIOD, same)
+                    now, left = fresh.step(now), fresh.left + ([] if same else typed_figures(verb, {'op': 'replace', 'pairs': now.get('pairs')}))
+                    marked += len(left)
                 before = self.now()
                 try:
                     told = self.work._one(verb, now)
@@ -404,7 +416,7 @@ class Flows:
                 notes += re.findall(r'NOTE: (.+)', told) + re.findall(r'Correct this now[^:]*: (.+)', told)
                 if old.get('op') == 'invoices' and 'NOT certain' in told:
                     notes.append(told[told.index('Tell the user'):][:500])
-                warned += typed_figures(verb, now)
+                warned += left
                 if now.get('op') in ('save', 'export') or now.get('path') and now.get('op') in ('new', 'fill'):
                     files += re.findall(r'(?:Saved(?: as)?|Exported(?: to)?|to) ((?:[A-Za-z]:\\)[^\n"<>|]+?\.\w{2,5})\b', told)
                 done.append(self.line({'verb': verb, 'args': now}))
@@ -416,9 +428,9 @@ class Flows:
                     pass
         finally:
             self.running = False
-        bad = '' if re.search(r'^(?:No |Nothing|0 |All)|no (?:errors|problems)', wrong, re.I) or not wrong else wrong[:400]
+        bad = '' if re.search(r'^(?:No |Nothing|0 |All)|no (?:formula )?(?:errors|problems)', wrong, re.I) or not wrong else wrong[:400]
         return (f'流程「{name}」做完了，{len(done)} 步'
                 + (f'，把{"、".join(f"{a}换成了{b}" for a, b in list(dates.items())[:1])}' if dates else '')
                 + (f'。文件：{"、".join(Path(f).name for f in dict.fromkeys(files))}' if files else '')
-                + (f'。请核对这 {len(warned)} 处，它们是第一次手工写的，数字没有更新：' + '；'.join(warned[:8]) if warned else '')
+                + (f'。请核对这 {len(warned)} 处，它们是第一次手工写的，数字没有更新{f"，文件里标着{linking.MARK}" if marked else ""}：' + '；'.join(warned[:8]) if warned else '')
                 + ('。检查发现：' + bad if bad else '') + ('\nNOTE: ' + ' | '.join(dict.fromkeys(notes))[:900] if notes else ''))

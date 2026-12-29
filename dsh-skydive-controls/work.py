@@ -101,6 +101,29 @@ def subjects(request, front=''):
     return found
 
 
+_FITTING = tuple((step, re.compile(words, re.I), how) for step, words, how in (
+    ('reconcile', r'对[一个下]{0,2}账(?!户|号|单上)|对对账|余额调节|勾对|(?:流水|账簿|明细账|往来).{0,30}(?:对不上|对得上|核对|一致|差异)|核对.{0,15}(?:流水|账簿|账目|往来)|\breconcil',
+     '{"verb":"excel","op":"reconcile","sheet":"银行","with":"账簿"}: finds equal ones, payments booked in several parts, wrong amounts and what stands on one side only'),
+    ('invoices', r'(?:发票|票据).{0,25}(?:文件夹|图片|照片|扫描|pdf|识别|整理|录入|做成|汇总|清单|验)|(?:文件夹|图片|照片|扫描|识别|整理|录入).{0,20}(?:发票|票据)',
+     '{"verb":"excel","op":"invoices","folder":"桌面\\\\发票","buyer":"..."}: reads pictures, scans and PDFs and checks every total'),
+    ('match', r'(?:名称|名字|公司名|客户名|简称).{0,12}(?:不一样|不同|不一致|不统一|对不上|相近|有出入)|写法不|模糊匹配|统一.{0,6}(?:名称|写法)',
+     '{"verb":"excel","op":"match","on":"客户"} (with "with" and "right_on" for a second list)'),
+    ('budget', r'预算.{0,25}(?:实际|执行|超支|超了|对比|相比|差异)|超支|实际.{0,12}预算', '{"verb":"excel","op":"budget","rows":["部门"],"plan":"预算","actual":"实际"}'),
+    ('reasons', r'(?:为什么|为何|怎么会|原因).{0,25}(?:涨|跌|降|升|增|减|下滑|变多|变少|变化)|(?:涨|跌|降|升|增长|减少|下滑|变化).{0,12}(?:原因|为什么)|归因',
+     '{"verb":"excel","op":"reasons","value":"销售额","by":["地区","产品"],"from":"...","until":"..."}'),
+    ('forecast', r'预测|预估|(?:下个?月|下季度|明年|接下来).{0,12}(?:大概|大约|能卖|会有|会是)|\bforecast', '{"verb":"excel","op":"forecast","value":"销售额","date":"日期:month","periods":3}'),
+    ('anomalies', r'异常|可疑|断号|重复报销|\banomal', '{"verb":"excel","op":"anomalies","values":["金额"]}'),
+))
+
+
+_BUSINESS = re.compile(r'账|发票|票据|预算|超支|客户|供应商|公司|部门|地区|产品|门店|报销|[额量]|收入|营收|成本|利润|费用|支出|价格', re.I)
+
+
+def fitting(request):
+    # The model writes queries for everything it knows from elsewhere, so the step made for the job is named to it.
+    return [(step, how) for step, words, how in _FITTING if words.search(str(request or ''))]
+
+
 _ELSEWHERE = re.compile(r'微信|浏览器|网址|播放|音乐|视频|设置|https?:|打开(?!.{0,12}(?:文档|表|ppt|文件|报告))', re.I)
 _PROGRAM = {'excel': 'Excel', 'word': 'Word', 'slides': 'PowerPoint'}
 
@@ -124,7 +147,15 @@ def advice(request, front='', recent=()):
     if 'slides' in found or 'word' in found:
         found = [k for k in found if k != 'excel' or _ABOUT['excel'].search(re.sub('分析|数据', '', str(request)))
                  or front == 'XLMAIN']
-    return '\n\n'.join(filter(None, [CORE, *(MANUALS[kind] for kind in found[:5]), still, done]))
+    made = fitting(request)
+    if made and 'excel' not in found:  # "帮我对一下账" names no table, "为什么网速下降" has none
+        if _BUSINESS.search(str(request)):
+            found.insert(0, 'excel')
+        else:
+            made = []
+    made = made and ('For this request there is a step of its own. After "look" use it first and take the answer from its result; do not rebuild it with query, '
+                     'compare or formulas:\n' + '\n'.join(f'- {how}' for _, how in made))
+    return '\n\n'.join(filter(None, [CORE, *(MANUALS[kind] for kind in found[:5]), still, done, made]))
 
 
 def short(args, most=170):
@@ -188,6 +219,7 @@ class Work:
                                    outputs=written)
         self.slides = documents.Slides(permit=ask, words=words, home=home, allowed=self.files.allowed,
                                        sheets=self.excel, outputs=written)
+        self.reminded = self.taken = None  # the request that was told about the fitting step, and the steps of the last one
         self.used = []  # excel, word and slides in the order of their last use
         self.files.reader = self.word.text_of
         self.excel.chooser = self.files.choose
@@ -229,10 +261,31 @@ class Work:
             self.used = [k for k in self.used if k != verb] + [verb]
         if verb == 'flow':
             return str(tool.do(step))
+        tied = []
+        if verb in ('word', 'slides') and not self.flow.running:
+            import linking
+            step, tied = linking.link(verb, step, self.excel)
         before = self.flow.now()
         told = str(tool.do(step))
+        if tied:
+            told += f'\nThe typed table is the sheet "{", ".join(tied)}", so it is linked to it and can be brought up to date'
         self.flow.note(verb, step, before, told)
-        return told
+        return self._remind(verb, step) + told
+
+    def _remind(self, verb, step):
+        """Once per request: a query in place of the step that was made for the job."""
+        request, op = self.words(), str(step.get('op') or '').strip().lower()
+        if verb != 'excel' or not request:
+            return ''
+        if not self.taken or self.taken[0] != request:
+            self.taken = request, set()
+        self.taken[1].add(op)
+        left = [how for name, how in fitting(request) if name not in self.taken[1]]
+        if op not in ('query', 'compare') or not left or self.reminded == request:
+            return ''
+        self.reminded = request
+        return ('STOP: this request has a step of its own that finds more than a query: ' + ' | '.join(left)
+                + '. Use it now and take the answer from its result, unless this query only prepares its data. Result of the query: ')
 
     def _shared(self, kind, step, given):
         """What stands beside "steps" counts for the first of them, as far as that step can use it."""

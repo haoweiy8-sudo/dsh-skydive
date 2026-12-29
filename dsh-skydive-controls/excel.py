@@ -170,6 +170,7 @@ class Excel(reshape.Reshaping, accounts.Accounting, billing.Billing):
 
     def attach(self, name=None, create=False):
         """Use the workbook with this name, else the one of this task, else the one in front."""
+        com.check()
         books = self._books()
         there = {str(b.FullName) for _, b in books}
         self.made = {m for m in self.made if m[0] in there}  # another "工作簿1" that comes later is not ours

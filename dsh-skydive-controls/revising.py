@@ -22,7 +22,7 @@ from tables import blank, to_number, truthy
 
 MARK = '数据来源 '
 _DIGITS = re.compile(r'\d')
-_SPEC = ('sheet', 'range', 'columns', 'where', 'match', 'any', 'top', 'x', 'y')
+_SPEC = ('sheet', 'range', 'columns', 'where', 'match', 'any', 'top', 'x', 'y', 'header', 'total')
 
 
 def docx_tables(path):
