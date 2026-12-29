@@ -176,6 +176,14 @@ class FileTests(unittest.TestCase):
     def names(self):
         return sorted(str(p.relative_to(self.desk)).replace('\\', '/') for p in self.desk.rglob('*') if p.is_file())
 
+    def test_sorting_by_rules_in_both_spellings(self):
+        for rules in ({'合同': ['合同', '协议'], '票': ['发票']}, {'合同': '合同', '协议': '合同', '发票': '票'}):
+            for name in ('采购合同.txt', '保密协议.txt', '发票1.txt', '别的.txt'):
+                (self.desk / name).write_text(name, 'utf-8')
+            told = self.files.do({'op': 'sort', 'folder': str(self.desk), 'rules': rules})
+            self.assertEqual({p.relative_to(self.desk).as_posix() for p in self.desk.rglob('*.txt')}, {'合同/采购合同.txt', '合同/保密协议.txt', '票/发票1.txt', '别的.txt'}, told)
+            self.files.do({'op': 'undo'})
+
     def test_places_that_do_not_belong_to_the_user_stay_closed(self):
         home = str(Path.home())
         for path in (r'C:\Windows\System32\drivers\etc\hosts', r'C:\Program Files\x\a.txt', r'\\server\share\a.txt',

@@ -303,6 +303,13 @@ class SafeRuntimeTests(TargetRuntimeTests):
         self.assertTrue(must_ask('delete', '报告.txt', '删掉报告', 'ごみ箱', 'CabinetWClass'))
         self.assertFalse(must_ask('delete', '报告.txt', '删掉报告', '下载', 'CabinetWClass'))
 
+    async def test_a_word_alone_and_a_statement_are_no_approval(self):
+        for request, asks in (('删除。', True), ('把它删掉吧', True), ('全部删除', True), ('嗯，删了', True), ('删除下载里的旧截图', False), ('把桌面的 a.txt 删掉', False), ('清理一下下载文件夹', False)):
+            self.assertEqual(must_ask('delete', 'a.txt', request, '下载', 'CabinetWClass'), asks, request)
+        for request, asks in (('发送了。', True), ('邮件发送了吗？', True), ('消息已经发出去了', True), ('为什么没有发送', True), ('发送', False), ('把文件发给小王', False), ('写好了就发给老板', False),
+                              ('上次发了，这次再发给小李一遍', False), ('回复他说收到了', False)):
+            self.assertEqual(must_ask('send', '发送', request), asks, request)
+
     async def test_an_icon_without_a_name_is_pressed_when_the_model_says_what_it_does(self):
         self.screen.items = [Control('', '', BUTTON, 100, 100), Control('保存', '', BUTTON, 300, 100)]
         self.assertEqual((await self.through('翻到下一页', *['click 100 100 "下一页图标"\n'] * 2))[0], 1)

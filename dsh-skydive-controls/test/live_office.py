@@ -34,24 +34,11 @@ class Job:
     def __init__(self, name):
         import live_lab as lab
         import com
+        import office_lock
         import work
         self.lab, self.com = lab, com
         com.PIDS = set()  # from now on only programs that this test has started are seen
-        create = com.create
-
-        def alone(program):  # two tests that start the same program at once could take each other's
-            lock = ROOT / 'starting'
-            while True:
-                try:
-                    os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
-                    break
-                except FileExistsError:
-                    time.sleep(.2)
-            try:
-                return create(program)
-            finally:
-                lock.unlink()
-        com.create = alone
+        com.create = office_lock.one_at_a_time(com.create)
         self.out = ROOT / name
         shutil.rmtree(self.out, ignore_errors=True)
         self.out.mkdir(parents=True)
@@ -359,7 +346,6 @@ def main():
             job.end()
     else:
         ROOT.mkdir(exist_ok=True)
-        (ROOT / 'starting').unlink(missing_ok=True)
         env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
         running = []
         for name in JOBS:

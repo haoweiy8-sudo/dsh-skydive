@@ -299,7 +299,7 @@ class OptionTests(unittest.TestCase):
                 self.assertEqual(read - set(options.known(kind, step)), set(), f'{kind} {step} reads options that the list lacks')
 
     def test_an_unknown_option_is_refused_before_anything_happens(self):
-        for kind, step, args in (('word', 'replace', {'find': 'a', 'with': 'b', 'track': True}), ('slides', 'new', {'template': 'x.pptx'}),
+        for kind, step, args in (('word', 'replace', {'find': 'a', 'with': 'b', 'colour': 'red'}), ('slides', 'new', {'animation': 'fade'}),
                                  ('excel', 'filter', {'wher': ['a=1']}), ('excel', 'pivot', {'rows': ['a'], 'where': ['b=1']}),
                                  ('files', 'undo', {'files': ['a']})):
             with self.assertRaises(OfficeError) as told:

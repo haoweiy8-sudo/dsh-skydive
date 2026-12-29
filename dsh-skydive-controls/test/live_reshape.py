@@ -15,7 +15,7 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent / 'live-reshape-out'
+ROOT = HERE.parent.parent / f'{Path(sys.argv[0]).stem.replace("_", "-")}-out'
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 results = []
 
@@ -29,35 +29,40 @@ class Job:
     def __init__(self, name):
         import own_home  # noqa: F401
         import com
+        import office_lock
         import work
         self.com, self.out = com, ROOT / name
         shutil.rmtree(self.out, ignore_errors=True)
         self.out.mkdir(parents=True)
         com.PIDS = set()  # only programs that this test has started are seen
-        create = com.create
-
-        def alone(program):
-            lock = ROOT / 'starting'
-            while True:
-                try:
-                    os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
-                    break
-                except FileExistsError:
-                    time.sleep(.2)
-            try:
-                return create(program)
-            finally:
-                lock.unlink()
-        com.create = alone
+        com.create = office_lock.one_at_a_time(com.create)
         self.tool = work.Work(None, home=self.out / 'home')
         self.tool.files.places = {k: self.out for k in ('desktop', 'documents', 'downloads')}
 
-    def do(self, op, **args):
+    def run(self, verb, op, **args):
         """The answer, or "REFUSED ..." when the step did not work."""
         try:
-            return self.tool.run('excel', {'op': op, **args}, threading.Event(), 110)
+            return self.tool.run(verb, {'op': op, **args}, threading.Event(), 110)
         except self.com.OfficeError as error:
             return f'REFUSED {error}'
+
+    def do(self, op, **args):
+        return self.run('excel', op, **args)
+
+    def _inside(self, tool, look):
+        def work():
+            item = tool.attach(None)
+            try:
+                return look(item)
+            finally:
+                tool.app = item = None
+        return self.com.WORKER.run(work, 60)
+
+    def word(self, look):
+        return self._inside(self.tool.word, look)
+
+    def slides(self, look):
+        return self._inside(self.tool.slides, look)
 
     def cells(self, sheet, area=None, formulas=False):
         def work():
@@ -318,20 +323,19 @@ def large(job):
 SCENARIOS = {f.__name__: f for f in (report, odd, several, forms, large)}
 
 
-def main():
+def main(scenarios, file):
     if len(sys.argv) > 1:
         ROOT.mkdir(exist_ok=True)
         job = Job(sys.argv[1])
         try:
-            SCENARIOS[sys.argv[1]](job)
+            scenarios[sys.argv[1]](job)
         finally:
             job.end()
         sys.exit(not all(results))
     ROOT.mkdir(exist_ok=True)
-    (ROOT / 'starting').unlink(missing_ok=True)
     start = time.time()
-    running = {n: subprocess.Popen([sys.executable, '-B', __file__, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
-                                   env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}) for n in SCENARIOS}
+    running = {n: subprocess.Popen([sys.executable, '-B', file, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
+                                   env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}) for n in scenarios}
     texts = {n: p.communicate(timeout=300)[0] for n, p in running.items()}
     for name, text in texts.items():
         print(f'== {name}\n{text}')
@@ -344,4 +348,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(SCENARIOS, __file__)
