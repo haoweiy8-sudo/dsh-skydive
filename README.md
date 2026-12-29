@@ -171,8 +171,8 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 - Pointing accuracy differs a lot between models. Only `deepseek-flash` has been tested on real tasks.
 - Password-protected files, macros, WPS and e-mail (Outlook) are not supported.
 - Text recognition needs the Chinese and English language packs of Windows. Small, blurred or tilted scans are mostly marked for checking instead of being read; names and numbers on them may be wrong. Compare with the original before you pay anything.
-- A flow repeats the same steps. Sentences and figures that were typed by hand are not renewed; they are listed after each run.
-- The steps that are new in 1.20.0 have been tested with scripted steps, not yet with a real model.
+- A flow repeats the same steps. A typed table that equals a sheet of the workbook is linked to it and renewed. A figure in a sentence is renewed only when it can only mean one cell and the sentence judges nothing ("highest", "grew"). All other sentences are marked 【待更新】 in the new file and listed after the run.
+- Of the steps that are new since 1.20.0, reconciling, invoices and flows have been tried with a real model (see the results below). The others have been tested with scripted steps only.
 - The default reminder comes after 200 million tokens. Lower it in the settings if you want to be asked earlier: long tasks can use a lot of quota.
 - Use with a live microphone has had little testing.
 
@@ -214,6 +214,10 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | Real Excel, Word and PowerPoint, scripted steps (version 1.20.0) | 40 of 40 checks passed |
 | Reports, joins, forms and 60,000 rows, scripted steps (version 1.20.0) | 51 of 51 checks passed |
 | Books; documents of others; invoices, pictures and flows (version 1.20.0) | 34 of 34; 42 of 42; 25 of 25 checks passed |
+| The same three, scripted steps (version 1.20.1) | 34 of 34; 42 of 42; 33 of 33 checks passed |
+| Reconciling 120 entries, `deepseek-flash`, one run per version | 1.20.0: wrong result, the model wrote its own queries; 1.20.1: every entry right |
+| Monthly report, then the same with next month's file as a flow, `deepseek-flash`, one run per version | 1.20.0: the second report kept old figures and said so; 1.20.1: all figures right |
+| Nine invoices and scans, `deepseek-flash`, one run (between the two versions) | all right, the three doubtful ones named |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
 | Six file and web tasks, `deepseek-flash`, last of three rounds | 6 of 6 correct; the first round showed several errors, fixed since |
