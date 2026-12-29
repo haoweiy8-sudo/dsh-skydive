@@ -10,7 +10,7 @@ import re
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import com
@@ -697,6 +697,34 @@ class TaskTests(_Long):
 for name in [n for n in dir(_Long) if n.startswith('test_')]:
     setattr(TaskTests, name, None)  # they have run in their own module
 del _Long
+
+
+
+class FittingStepTest(unittest.TestCase):
+    """The real model wrote its own queries for an account that `reconcile` compares; its answer was wrong."""
+
+    def test_the_step_for_the_request_is_named(self):
+        for request, step in (('帮我对一下账，看看哪些对不上', 'reconcile'), ('把“发票”文件夹里的发票整理成一张表', 'invoices'), ('各部门预算和实际对比，谁超支了', 'budget'),
+                              ('3月销售额为什么下降', 'reasons'), ('预测下三个月的销售额', 'forecast'), ('看看有没有可疑的报销', 'anomalies'), ('两边客户名称写法不一样，帮我配上', 'match')):
+            self.assertEqual([name for name, _ in work.fitting(request)], [step], request)
+            self.assertIn(f'"op":"{step}"', work.advice(request)[-600:])
+        for request in ('按地区汇总销售额', '把账号列设成文本', '把对账单上的抬头改成红色', '做一份3月销售月报', '给发票号这一列排序'):
+            self.assertEqual(work.fitting(request), [], request)
+        self.assertNotIn('step of its own', work.advice('为什么网速下降了'))
+
+    def test_a_query_in_its_place_is_told_once(self):
+        tool = work.Work(None, home=Path(tempfile.mkdtemp()))
+        tool.words = lambda: '帮我对一下账'
+        tool.flow = Mock()
+        tool.excel = Mock(**{'do.return_value': '12 rows'})
+        self.assertNotIn('STOP', tool._one('excel', {'op': 'look'}))
+        first = tool._one('excel', {'op': 'query', 'sql': 'SELECT 1'})
+        self.assertIn('"op":"reconcile"', first)
+        self.assertTrue(first.endswith('12 rows'))
+        self.assertEqual(tool._one('excel', {'op': 'query', 'sql': 'SELECT 1'}), '12 rows')
+        tool.words = lambda: '再对一下账'
+        tool._one('excel', {'op': 'reconcile', 'with': '账簿'})
+        self.assertEqual(tool._one('excel', {'op': 'query', 'sql': 'SELECT 1'}), '12 rows')
 
 
 if __name__ == '__main__':

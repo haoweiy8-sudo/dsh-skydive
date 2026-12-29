@@ -139,10 +139,45 @@ def month(job):
     check('listed and deleted', '月报' in job.run('flow', 'list') and '已删除' in _said(job, '删除流程月报', 'delete'))
 
 
+def typed(job):
+    """The steps a real model took: it typed the table and the sentences, and gave "text" and "blocks" together."""
+    import random
+    dice, sums = random.Random(7), {}
+    for m in (3, 4):
+        rows = [[f'2026-{m:02}-{dice.randint(1, 28):02}', '东南西北'[i % 4] + '区', dice.randint(100, 9000)] for i in range(116 + m)]
+        job.do('new', sheet='明细')
+        job.do('write', sheet='明细', at='A1', rows=[['日期', '地区', '销售额'], *rows])
+        job.do('save', path=f'桌面\\{m}月明细.xlsx')
+        sums[m] = {a: sum(r[2] for r in rows if r[1] == a) for a in ('东区', '南区', '西区', '北区')}
+    job.tool.flow.record.clear()
+    job.tool.words = lambda: '做3月的报告和PPT'
+    job.do('open', path='桌面\\3月明细.xlsx')
+    job.do('summary', sheet='明细', rows='地区', values=['销售额:sum'], to='地区汇总')
+    job.do('chart', sheet='地区汇总', kind='column', x='地区', y=['销售额合计'], title='3月各地区')
+    order, total = [r[0] for r in job.cells('地区汇总')[1:5]], sum(sums[3].values())
+    lines = [[a, f'{sums[3][a]:,}'] for a in order] + [['合计', f'{total:,}']]
+    text = f'# 3月报告\n\n本月共 119 笔，销售额合计 {total:,} 元。\n\n| 地区 | 销售额（元） |\n| --- | ---: |\n' + '\n'.join(f'| {a} | {b} |' for a, b in lines)
+    told = job.run('word', 'new', title='3月报告', text=text, blocks=['text', {'chart': '3月各地区'}, 'text', f'## 分析\n\n- 最高的是{order[0]}（{sums[3][order[0]]:,} 元）。'], path='桌面\\3月报告.docx')
+    check('typed: the table is linked, nothing is left out', 'linked to it' in told and '1 charts' in told and '1 tables' in told and 'Correct this' not in told, told)
+    told = job.run('slides', 'new', slides=[{'title': '3月各地区', 'table': [['地区', '销售额（元）'], *lines]}, {'title': '结论', 'bullets': [f'合计 {total:,} 元', f'{order[0]}最高']}], path='桌面\\3月报告.pptx')
+    check('typed: a table on a slide too', 'linked to it' in told, told)
+    told = job.run('flow', 'save', name='报告')
+    check('typed: saved', '已保存流程' in told, told)
+    told = job.run('flow', 'run', name='报告', files=['4月明细.xlsx'])
+    text, cells, n = job.word(lambda d: (str(d.Content.Text), [str(c.Range.Text).strip('\r\x07') for c in d.Tables(1).Range.Cells], d.InlineShapes.Count))
+    fresh = {f'{v:,}' for v in sums[4].values()} | {f'{sum(sums[4].values()):,}'}
+    check('typed: the table has the figures of April and its own header', fresh <= set(cells) and cells[1] == '销售额（元）' and n == 1, (cells, fresh, told))
+    check('typed: the title stands once', text.count('4月报告') == 1, text)
+    check('typed: the sentence too', f'本月共 120 笔，销售额合计 {sum(sums[4].values()):,} 元。' in text, text)
+    check('typed: a judgement is marked in the file and told', f'【待更新】最高的是{order[0]}' in text and '【待更新】' in told and text.count('【待更新】') == 1 and '检查发现' not in told, (text, told))
+    said = job.run('slides', 'read', slide=1) + job.run('slides', 'read', slide=2)
+    check('typed: slides', all(v in said for v in fresh) and f'【待更新】{order[0]}最高' in said and f'合计 {total:,}' not in said, said)
+
+
 def _said(job, words, op):
     job.tool.words = lambda: words
     return job.run('flow', op, name='月报')
 
 
 if __name__ == '__main__':
-    live_reshape.main({f.__name__: f for f in (bills, picture, month)}, __file__)
+    live_reshape.main({f.__name__: f for f in (bills, picture, month, typed)}, __file__)
