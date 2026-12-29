@@ -172,7 +172,7 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 - Password-protected files, macros, WPS and e-mail (Outlook) are not supported.
 - Text recognition needs the Chinese and English language packs of Windows. Small, blurred or tilted scans are mostly marked for checking instead of being read; names and numbers on them may be wrong. Compare with the original before you pay anything.
 - A flow repeats the same steps. A typed table that equals a sheet of the workbook is linked to it and renewed. A figure in a sentence is renewed only when it can only mean one cell and the sentence judges nothing ("highest", "grew"). All other sentences are marked 【待更新】 in the new file and listed after the run.
-- Of the steps that are new since 1.20.0, reconciling, invoices and flows have been tried with a real model (see the results below). The others have been tested with scripted steps only.
+- The steps that are new since 1.20.0 have been tried with one real model, mostly once each (see the results below). One good run is no promise: check figures that matter.
 - The default reminder comes after 200 million tokens. Lower it in the settings if you want to be asked earlier: long tasks can use a lot of quota.
 - Use with a live microphone has had little testing.
 
@@ -217,6 +217,9 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | The same three, scripted steps (version 1.20.1) | 34 of 34; 42 of 42; 33 of 33 checks passed |
 | Reconciling 120 entries, `deepseek-flash`, one run per version | 1.20.0: wrong result, the model wrote its own queries; 1.20.1: every entry right |
 | Monthly report, then the same with next month's file as a flow, `deepseek-flash`, one run per version | 1.20.0: the second report kept old figures and said so; 1.20.1: all figures right |
+| Nine more office tasks, `deepseek-flash`, one run each (version 1.20.1): budget, reasons for a fall in sales, forecast, suspicious claims, customer names, two versions of a contract, tracked change and comment, report and slides in a company template | 6 of 9 right. Wrong: a table in the template stayed text, a changed date was told as single digits, two similar customers were put together without a word |
+| Those three again (version 1.20.2) | customer names and contract right with `deepseek-flash`; the report was only repeated with the recorded command of the model, then right, since the credit for the model had run out |
+| Books; documents; invoices and flows; reports and 60,000 rows, scripted steps (version 1.20.2) | 38 of 38; 49 of 49; 33 of 33; 51 of 51 checks passed |
 | Nine invoices and scans, `deepseek-flash`, one run (between the two versions) | all right, the three doubtful ones named |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
