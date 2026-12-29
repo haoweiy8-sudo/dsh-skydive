@@ -48,6 +48,20 @@ def docx_tables(path):
     return out
 
 
+def changed_part(old, new):
+    """The sentences of two versions of a paragraph from the first difference to the last."""
+    head = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+    tail = next((i for i, (a, b) in enumerate(zip(reversed(old), reversed(new))) if a != b), min(len(old), len(new)))
+    tail = min(tail, len(old) - head, len(new) - head)
+    begin = max([m.end() for m in re.finditer(r'[。；;！!？?]', old[:head])], default=0)
+
+    def close(text):
+        at = len(text) - tail
+        found = re.search(r'[。；;！!？?]', text[max(begin, at - 1):])
+        return text[begin:max(begin, at - 1) + found.end() if found else len(text)].strip()
+    return close(old), close(new)
+
+
 def same_front(step):
     """Whatever workbook this step opens for its figures, the one that was worked on stays the one that is worked on."""
     @functools.wraps(step)
@@ -181,13 +195,15 @@ class Revising(Sources):
     def _revisions(self, doc, most=600):
         """[(numbers, kind, old, new, the words before it, author)]: a deletion with the insertion beside it is one change, and a
         figure is told whole, even if Word marks only some of its digits."""
-        found = []  # [numbers, kind, old, new, start, end, author]
+        found, gone = [], []  # [numbers, kind, old, new, start, end, author]; the places of deleted words
         for n in range(1, min(int(doc.Revisions.Count), most) + 1):
             com.check()
             one = doc.Revisions(n)
             kind, area = int(one.Type), one.Range
             text = str(area.Text or '').replace('\r\x07', ' | ').replace('\r', '¶').replace('\x07', '')
             start, end, last = int(area.Start), int(area.End), found[-1] if found else None
+            if kind == 2:
+                gone.append((start, end))
             if last and last[5] == start and kind in (1, 2) and last[1] == self._KIND[3 - kind]:
                 last[0].append(n)
                 last[1], last[5] = '改', end
@@ -197,6 +213,8 @@ class Revising(Sources):
         out, whole = [], int(doc.Content.End)
         for numbers, kind, old, new, start, end, author in found:
             before = str(doc.Range(max(0, start - 24), start).Text or '') if start and int(doc.Range(start, start).StoryType) == 1 else ''
+            if len(before) == min(24, start):  # without the words that are deleted there
+                before = ''.join(c for at, c in enumerate(before, start - len(before)) if not any(a <= at < b for a, b in gone))
             before = re.split(r'[\r\x07]', before)[-1]
             if kind == '改' and _DIGITS.search(old + new):
                 head = re.search(r'[\d.,]*$', before)[0]
@@ -207,6 +225,30 @@ class Revising(Sources):
                 if head and old.startswith(head):
                     new, before = head + new, before[:len(before) - len(head)]
             out.append((numbers, kind, old, new, before.strip()[-16:], author))
+        return out
+
+    def _sentences(self, doc, most=15):
+        """["old sentence → new sentence"]: single changed words are easily taken for something else."""
+        places = {}
+        for n in range(1, min(int(doc.Revisions.Count), 200) + 1):
+            com.check()
+            one = doc.Revisions(n)
+            if int(one.Type) not in (1, 2):
+                continue
+            area = one.Range
+            home = area.Paragraphs(1).Range
+            places.setdefault((int(home.Start), int(home.End)), []).append((int(area.Start), int(area.End), int(one.Type)))
+            if len(places) > most:
+                break
+        out = []
+        for (start, end), marks in list(places.items())[:most]:
+            text = str(doc.Range(start, end).Text or '').rstrip('\r\x07')
+            if end - start - len(text) not in (0, 1):  # a field or a picture: the places do not fit the letters
+                continue
+            old, new = (''.join(c for at, c in enumerate(text, start) if not any(k == kind and a <= at < b for a, b, k in marks)) for kind in (1, 2))
+            pair = changed_part(old, new)
+            if pair[0] != pair[1]:
+                out.append(' → '.join(f'"{t if len(t) <= 160 else t[:159] + "…"}"' if t else '(nothing)' for t in pair))
         return out
 
     @staticmethod
@@ -353,6 +395,8 @@ class Revising(Sources):
         hidden = len(there) - min(40, len(figures)) - min(len(rest), max(8, 45 - len(figures)))
         if hidden > 0:
             text += f'\n... {hidden} more, see them with {{"op":"changes"}}'
+        if whole := self._sentences(made):
+            text += f'\n{len(whole)} sentences before and after (tell the user what they mean by these, and count these, not the single words):\n' + '\n'.join(whole)
         if args.get('to'):
             text += '\n' + self.op_save({'path': args['to']})
         return text

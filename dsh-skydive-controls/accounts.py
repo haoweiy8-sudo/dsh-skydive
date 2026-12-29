@@ -331,9 +331,12 @@ class Accounting:
             told = f' A copy with {changed:,} names made the same is on "{copy.Name}"; only the certain ones were changed, the next steps use this sheet'
         else:
             self.source = table.where
+        self.unsure = [({tables.fold(t) for t, _ in members}, why) for members, verdict, why in found if verdict != '同一家']
         shown = [f'{verdict}: ' + ' = '.join(f'{t} ({c})' for t, c in members[:4]) + (f'（{why}）' if verdict != '同一家' else '') for members, verdict, why in found[:12]]
         return (f'{len(found)} groups of names in {name} that may mean the same, on the new sheet "{made.Name}".{told}\n' + '\n'.join(shown)
-                + (f'\n... {len(found) - 12} more groups' if len(found) > 12 else ''))
+                + (f'\n... {len(found) - 12} more groups' if len(found) > 12 else '')
+                + ('\nThe groups with 请核对 are NOT certain: do not put them together yourself, name them to the user in your answer' if self.unsure else '')
+                + ('' if told or not best else f'\nTo make the certain ones the same in a copy: {{"op":"match","on":"{name}","apply":true}}; do not replace them one by one'))
 
     # -- plan against actual ---------------------------------------------------------------------------
     @staticmethod

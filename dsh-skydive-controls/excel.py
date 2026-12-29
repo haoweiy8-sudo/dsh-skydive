@@ -146,6 +146,7 @@ class Excel(reshape.Reshaping, accounts.Accounting, billing.Billing):
         self.outputs, self.imported = outputs or Outputs(), {}  # files read in: (workbook, path, its state) -> sheet
         self.app, self.book, self.source = None, None, None
         self.worked = {}  # workbook -> the request that used it last
+        self.unsure = []  # [(names in one form, why)]: groups of names that may or may not be the same
         self.steps, self.saved, self.made = [], set(), set()  # undo steps; copied workbooks; sheets of this task
         self.notes, self.flat, self.formats = [], {}, {}  # what the model must tell; reports -> the sheet with their plain list
         self._step, self.known = None, []  # the last tables, so that they need not be examined again
@@ -1200,6 +1201,10 @@ class Excel(reshape.Reshaping, accounts.Accounting, billing.Billing):
             raise OfficeError('Give "find" and "with"')
         names = tables._as_list(args.get('columns') or args.get('col') or args.get('column')) or table.names
         whole, count = truthy(args.get('whole')), 0
+        longer = old in str(new) and old != str(new)  # "华为" → "华为有限公司" does not lengthen what is long already
+
+        def swap(text):
+            return str(new).join(part.replace(old, str(new)) for part in text.split(str(new))) if longer else text.replace(old, str(new))
         for name in names:
             i = table.index(name)
             area = sheet.Range(address(table.top + 1, table.left + 1 + i, table.top + len(table.rows),
@@ -1209,13 +1214,16 @@ class Excel(reshape.Reshaping, accounts.Accounting, billing.Billing):
                 if isinstance(row[0], str) and row[0].startswith('='):
                     continue
                 text = v if isinstance(v, str) else show(v).replace(',', '')
-                if text and (text.strip() == old if whole or not isinstance(v, str) else old in text):
-                    row[0] = typed(str(new) if whole or not isinstance(v, str) else text.replace(old, str(new)))
+                if text and (text.strip() == old if whole or not isinstance(v, str) else swap(text) != text):
+                    row[0] = typed(str(new) if whole or not isinstance(v, str) else swap(text))
                     hits += 1
             if hits:
                 self._before(sheet, area)
                 area.Formula = com.grid(rows)
                 count += hits
+        for group, why in self.unsure if count else ():
+            if {tables.fold(old), tables.fold(str(new))} <= group:
+                self.notes.append(f'"{old}" and "{new}" are only similar ({why}), not certainly the same. Undo it and leave them apart, or tell the user in your answer that you have put them together and why it is not certain')
         return (f'Replaced "{old}" with "{new}" in {count} cells on "{sheet.Name}"'
                 + ('' if count else '. Nothing matched; look at the spelling with {"op":"find"}'))
 

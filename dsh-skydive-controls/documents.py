@@ -32,6 +32,7 @@ def cells_of(line):
     return [c.replace('\\|', '|').strip() for c in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
 
 
+_WRITTEN = re.compile(r'^\s*\|.*\|\s*\n\s*\|\s*:?-{2,}|^#{1,4}\s+\S', re.M)
 _NESTED = ('blocks', 'content', 'children', 'items')
 _INSIDE = (*_NESTED, 'table', 'chart', 'picture', 'image', 'relation', 'bullets', 'numbers', 'text')
 
@@ -257,7 +258,7 @@ class Office:
             if path.suffix.lower() not in self.endings:
                 path = path.with_name(path.name + self.endings[0])
         if str(item.Path) and (not path or str(path).lower() == str(item.FullName).lower()):
-            if self.file not in self.made and (not re.search(r'保存|存(?:一下|好|起来|回|到)|save|保管', asked, re.I)
+            if self.file not in self.made and str(item.FullName).lower() not in self.outputs.ours and (not re.search(r'保存|存(?:一下|好|起来|回|到)|save|保管', asked, re.I)
                                                or _HOLD_BACK.search(asked)):
                 self.permit('model', f'保存并覆盖原文件 {item.Name}')
             item.Save()
@@ -882,6 +883,14 @@ class Word(Office, revising.Revising):
             raise OfficeError('The table has no rows')
         if len(body) > 500:
             raise OfficeError('At most 500 documents at once')
+        long = next((n for n in range(len(names)) for r in body if _WRITTEN.search(str(r[n] or ''))), None)
+        if long is not None:  # a whole text with headings and tables, not the value of a field
+            if len(body) > 1 or str(args.get('as') or '').lower().strip('.') == 'pdf':
+                raise OfficeError(f'"{names[long]}" is a text with headings or tables. Write such a document with {{"op":"new","template":"...","values":{{...}},"text":"...","path":"..."}}, one at a time')
+            name = re.sub(r'\{\{?\s*([^{}]+?)\s*\}?\}', lambda m: str(dict(zip(names, body[0])).get(m[1], m[1])), str(args.get('name') or template.stem + '_生成'))
+            goal = self.allowed(args.get('to') or template.parent, writing=True)
+            return self.op_new({'template': str(template), 'text': str(body[0][long]), 'values': {n: v for i, (n, v) in enumerate(zip(names, body[0])) if i != long},
+                                'path': str(goal / (Path(name).stem if Path(name).suffix.lower() == '.docx' else name)) + '.docx'})
         goal = self.allowed(args.get('to') or template.with_name(template.stem + '_生成'), writing=True)
         goal.mkdir(exist_ok=True)
         naming, ending = (str(args.get('name') or '{{%s}}' % names[0]),
@@ -922,6 +931,7 @@ class Word(Office, revising.Revising):
                 if ending != '.pdf':
                     doc = None
                     when_free(lambda: shutil.copyfile(desk / f'{len(made) + 1}.docx', path))
+                self.outputs.note(path)
                 made.append(path.name)
         finally:
             doc = None
