@@ -95,6 +95,12 @@ def names(job):
     copy = job.cells('名单-统一名称')
     check('one spelling in a copy, only for the certain ones', [r[0] for r in copy[1:]] == ['宏达公司'] * 3 + ['小米', '小米科技'] and copy[2][2] == '宏达有限公司', (copy, told))
     check('the list itself is unchanged', [r[0] for r in job.cells('名单')[1:]] == ['宏达公司', '宏达有限公司', '宏达公司', '小米', '小米科技'])
+    check('the uncertain ones are to be named to the user', 'NOT certain' in told, told)
+    told = job.do('replace', sheet='名单', columns=['单位'], find='宏达公司', **{'with': '宏达有限公司'})
+    check('certain names go together without a word', 'only similar' not in told, told)
+    told = job.do('replace', sheet='名单', columns=['单位'], find='小米', **{'with': '小米科技'})
+    check('a longer name does not grow twice', [r[0] for r in job.cells('名单')[1:]] == ['宏达有限公司'] * 3 + ['小米科技'] * 2 and 'in 1 cells' in told, (job.cells('名单'), told))
+    check('uncertain names put together: the user must be told', 'only similar' in told and 'tell the user' in told, told)
 
 
 def plan(job):

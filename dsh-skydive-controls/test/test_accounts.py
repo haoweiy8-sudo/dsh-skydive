@@ -23,6 +23,20 @@ def states(left, right, **how):
     return [(g.state, g.left, g.right) for g in m.Reconciler(left, right, **how).run()]
 
 
+class SentenceTests(unittest.TestCase):
+    def test_changed_sentences_are_whole(self):
+        from revising import changed_part as part
+        for old, new, wanted in (('甲。应于 3 月 31 日前。罚 0.5%。', '甲。应于 4 月 15 日前。罚 0.5%。', ('应于 3 月 31 日前。', '应于 4 月 15 日前。')),
+                                 ('一式两份。', '一式两份，各执一份。', ('一式两份。', '一式两份，各执一份。')), ('甲。乙。', '甲。', ('乙。', '')),
+                                 ('甲。', '甲。新句。', ('', '新句。')), ('', '新段', ('', '新段')), ('同', '同', ('同', '同'))):
+            self.assertEqual(part(old, new), wanted)
+
+    def test_a_text_is_not_a_field(self):
+        from documents import _WRITTEN
+        self.assertTrue(all(map(_WRITTEN.search, ('| a | b |\n| --- | --- |\n| 1 | 2 |', '前言\n# 一'))))
+        self.assertFalse(any(map(_WRITTEN.search, ('张三', '上海 | 北京', 'a\nb', '#1 号', '- 一\n- 二'))))
+
+
 class NameTests(unittest.TestCase):
     def test_the_same_company_in_other_spellings(self):
         for a, b in (('华为技术有限公司', '华为技术'), ('上海 华为技术(中国)有限公司', '上海华为技术（中国）有限公司'), ('Apple Inc.', 'APPLE'), ('（株）山田', '山田株式会社')):
