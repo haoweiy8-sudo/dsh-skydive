@@ -151,7 +151,7 @@ class PromptTests(unittest.TestCase):
         from skydive_agent.agent.prompts import SHARED_SYSTEM_PROMPT
         prompt = voice.windows_prompt(SHARED_SYSTEM_PROMPT) + voice.WINDOWS_RULES
         for part in ('click X Y "visible label"', 'type "text" into "window title"', 'Prefer the keyboard',
-                     'at most 8 action lines'):
+                     'at most 12 action lines'):
             self.assertIn(part, prompt)
         for leaked in ('calculator', '12+7', '电卓', '電卓', '=19'):  # general rules, nothing about one task
             self.assertNotIn(leaked, voice.BATCH_RULE + voice.WINDOWS_RULES)

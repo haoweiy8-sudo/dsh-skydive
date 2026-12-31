@@ -629,7 +629,7 @@ class InstantTests(unittest.TestCase):
         from skydive_agent.agent.prompts import SHARED_SYSTEM_PROMPT
         prompt = voice.windows_prompt(SHARED_SYSTEM_PROMPT)
         self.assertNotIn('1-action-per-step', prompt)
-        self.assertIn('at most 8 action lines', prompt)
+        self.assertIn('at most 12 action lines', prompt)
         self.assertEqual(prompt.count('\n'), SHARED_SYSTEM_PROMPT.count('\n'))
 
 
@@ -704,7 +704,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
              patch('skydive_agent.context.history_store.HistoryStore.__init__',
                    side_effect=AssertionError('disk history')):
             engine = voice.make_engine(cfg, Mock(), llm=Model())
-            self.assertIn('at most 8 action lines', engine.memory.system_prompt)
+            self.assertIn('at most 12 action lines', engine.memory.system_prompt)
             self.assertIsNone(engine.latest_frame)
             capture.assert_not_called()
             with self.assertRaises(asyncio.CancelledError):

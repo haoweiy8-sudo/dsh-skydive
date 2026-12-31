@@ -424,7 +424,7 @@ class RuntimeTests(Base):
         self.assertEqual((cfg.llm.model, cfg.agent.reflect_mode, cfg.agent.post_action_settle_ms),
                          ('my-vision', 'smart', 500))
         prompt = self.engine.memory.system_prompt
-        for part in ('at most 8 action lines', '回答要简短', '报告在 D 盘', '"verb":"confirm"'):
+        for part in ('at most 12 action lines', '回答要简短', '报告在 D 盘', '"verb":"confirm"'):
             self.assertIn(part, prompt)
         voice.apply_settings(self.engine, Settings(memory=False))
         self.assertNotIn('报告在 D 盘', self.engine.memory.system_prompt)

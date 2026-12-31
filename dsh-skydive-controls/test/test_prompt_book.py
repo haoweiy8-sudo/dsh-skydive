@@ -42,7 +42,7 @@ class HandbookTests(unittest.TestCase):
         on, off = (voice.session_prompt(Settings(promptBook=value), '', request) for value in (True, False))
         self.assertIn('写工作邮件', on)
         self.assertIn('"verb":"brief"', on)
-        self.assertEqual(off, voice.WINDOWS_RULES + '\n\n' + work.advice(''))
+        self.assertEqual(off, voice.WINDOWS_RULES + '\n\n' + work.advice(request))
         old = prompt_book.BOOK
         try:
             prompt_book.BOOK = Path('missing.json')

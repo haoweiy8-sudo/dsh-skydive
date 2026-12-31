@@ -1,4 +1,5 @@
 """Invoices that are made up, for the tests. Every name, number and amount in them is invented."""
+from datetime import date
 from pathlib import Path
 import random
 
@@ -93,3 +94,80 @@ def draw(facts, scale=1.0, blur=0.0, tilt=0.0, noise=0):
 def save_pdf(pages, path):
     """A PDF that holds only pictures, like a scan."""
     pages[0].save(Path(path), 'PDF', resolution=150, save_all=True, append_images=pages[1:])
+
+JA_ITEMS = [('コピー用紙 A4', 10), ('ボールペン(黒)', 10), ('トナーカートリッジ', 10), ('お弁当', 8), ('ミネラルウォーター', 8), ('ノートパソコン', 10), ('会議室利用料', 10), ('緑茶ペットボトル', 8), ('システム保守サービス', 10), ('クリアファイル', 10)]
+JA_SELLERS = ['株式会社さくら商事', '東京オフィスサプライ株式会社', '有限会社みどり食品', '株式会社ヤマトシステムズ', '合同会社はなまる企画']
+JA_BUYER = '株式会社サンプル工業'
+
+
+def registration(rng):
+    """A made-up 登録番号 whose check digit is right."""
+    rest = [rng.randrange(10) for _ in range(12)]
+    first = 9 - sum(d * (1 if n % 2 == 0 else 2) for n, d in enumerate(reversed(rest))) % 9
+    return 'T' + str(first) + ''.join(map(str, rest))
+
+
+def japanese(n, seed=5, wrong=0):
+    """The facts of a made-up Japanese invoice: 請求書 with one or two rates, or a 領収書. Amounts in yen."""
+    rng = random.Random(seed * 1000 + n)
+    kind = ('請求書', '請求書', '領収書', '納品書')[n % 4]
+    two = n % 3 == 0
+    lines = []
+    for name, rate in rng.sample([i for i in JA_ITEMS if two or i[1] == 10], rng.randint(2, 4)):
+        count, price = rng.randint(1, 30), rng.randint(8, 900) * 10
+        lines.append((name, count, price, count * price, rate))
+    by = {r: sum(a for *_, a, rate in lines if rate == r) for r in (10, 8) if any(rate == r for *_, rate in lines)}
+    taxes = {r: a * r // 100 for r, a in by.items()}
+    net, tax = sum(by.values()), sum(taxes.values())
+    day = date(2026, rng.randint(1, 11), rng.randint(1, 28))
+    return dict(kind=kind, number=f'{"INV" if n % 2 else "No"}-{day.year}{rng.randint(100, 9999):04}', date=day, era=n % 5 == 1, seller=rng.choice(JA_SELLERS), buyer=JA_BUYER,
+                registration=registration(rng), lines=lines, by=by, taxes=taxes, net=net, tax=tax, total=net + tax + wrong)
+
+
+def draw_japanese(facts, scale=1.0, blur=0.0, tilt=0.0, noise=0, font='YuGothM.ttc'):
+    f = lambda size: ImageFont.truetype('C:/Windows/Fonts/' + font, size)
+    sheet = Image.new('RGB', (1240, 1400), 'white')
+    pen = ImageDraw.Draw(sheet)
+    day = facts['date']
+    pen.text((620, 60), '  '.join(facts['kind']), font=f(52), fill='black', anchor='mt')
+    pen.text((90, 170), facts['buyer'] + ' 御中', font=f(34), fill='black')
+    pen.text((760, 170), ('伝票番号：' if facts['kind'] == '納品書' else facts['kind'][:2] + '番号：') + facts['number'], font=f(24), fill='black')
+    written = f'令和{day.year - 2018}年{day.month}月{day.day}日' if facts['era'] else f'{day.year}年{day.month}月{day.day}日'
+    pen.text((760, 210), '発行日：' + written, font=f(24), fill='black')
+    pen.text((760, 270), facts['seller'], font=f(28), fill='black')
+    pen.text((760, 312), '登録番号：' + facts['registration'], font=f(22), fill='black')
+    pen.text((760, 346), '東京都千代田区見本町1-2-3', font=f(22), fill='black')
+    pen.text((90, 260), {'請求書': '下記のとおりご請求申し上げます。', '領収書': '上記正に領収いたしました。', '納品書': '下記のとおり納品いたします。'}[facts['kind']], font=f(24), fill='black')
+    pen.text((90, 330), {'請求書': 'ご請求金額', '領収書': '領収金額', '納品書': '合計金額'}[facts['kind']] + f'  ¥{facts["total"]:,}', font=f(38), fill='black')
+    top, edges = 430, (90, 560, 690, 860, 990, 1150)
+    rows = [('品名', '数量', '単価', '税率', '金額')] + [(name + (' ※' if rate == 8 else ''), str(count), f'{price:,}', f'{rate}%', f'{amount:,}') for name, count, price, amount, rate in facts['lines']]
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            pen.text((edges[c] + 12, top + 12) if c == 0 else (edges[c + 1] - 12, top + 12), text, font=f(24), fill='black', anchor='lt' if c == 0 else 'rt')
+        top += 50
+    for n in range(len(rows) + 1):
+        pen.line((edges[0], 430 + 50 * n - 6, edges[-1], 430 + 50 * n - 6), fill='black', width=2)
+    for x in edges:
+        pen.line((x, 424, x, top - 6), fill='black', width=2)
+    top += 20
+    for label, value in (('小計', facts['net']), ('消費税', facts['tax']), ('合計', facts['total'])):
+        pen.text((870, top), label, font=f(26), fill='black')
+        pen.text((1138, top), f'¥{value:,}', font=f(26), fill='black', anchor='rt')
+        top += 46
+    if len(facts['by']) > 1:
+        for rate, amount in facts['by'].items():
+            pen.text((90, top), f'{rate}%対象 {amount:,}円  消費税 {facts["taxes"][rate]:,}円', font=f(22), fill='black')
+            top += 38
+    if facts['kind'] == '請求書':
+        pen.text((90, top + 30), 'お支払期限：2026年12月31日', font=f(22), fill='black')
+        pen.text((90, top + 66), 'お振込先：みほん銀行 見本支店 普通 1234567', font=f(22), fill='black')
+    sheet = sheet.crop((0, 0, 1240, min(1400, top + 140)))
+    if tilt:
+        sheet = sheet.rotate(tilt, expand=True, fillcolor='white', resample=Image.BICUBIC)
+    if scale != 1:
+        sheet = sheet.resize((round(sheet.width * scale), round(sheet.height * scale)), Image.LANCZOS)
+    if blur:
+        sheet = sheet.filter(ImageFilter.GaussianBlur(blur))
+    if noise:
+        sheet = Image.blend(sheet, Image.effect_noise(sheet.size, noise).convert('RGB'), .15)
+    return sheet

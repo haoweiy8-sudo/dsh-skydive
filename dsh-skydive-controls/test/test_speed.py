@@ -100,7 +100,7 @@ class SpeedTests(_Runtime):
             return True
         self.deliver.side_effect = opens
         self.assertTrue((await self.act()).ok)
-        self.assertTrue(self.session.halted)
+        self.assertEqual(self.session.changed, 'click')
         self.assertGreater(self.engine.cfg.agent.post_action_settle_ms, SLOW.settle_ms - 40)
 
     async def test_opening_waits_for_the_window_and_no_longer(self):
@@ -177,9 +177,9 @@ class SpeedTests(_Runtime):
         self.deliver.assert_not_called()
 
     def test_rules_ask_for_few_turns_and_keep_the_limits(self):
-        for part in ('as FEW turns as possible', 'at most 8 action lines', 'always alone in its turn',
+        for part in ('as FEW turns as possible', 'at most 12 action lines', 'always alone in its turn',
                      'Do not add `done`',
-                     'never batch across an app launch, page load, tab, menu, dialog, scroll or drag'):
+                     'steps that NAME their target and give no X and Y', 'Never guess such a name', 'after a scroll or drag'):
             self.assertIn(part, voice.BATCH_RULE)
         self.assertIn('one `open_url` with the complete address', voice.WINDOWS_RULES)
 
