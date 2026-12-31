@@ -1,6 +1,6 @@
 ﻿# Reads the words in pictures and draws the pages of a PDF with what Windows itself brings along. Nothing leaves this computer.
 # Input: a text file with one job per line, fields separated by tabs:
-#   read <picture> <language>            -> "R", then one line "W x y width height text" per word
+#   read <picture> <language>            -> "R angle", then one line "W x y width height text" per word
 #   draw <pdf> <page, from 1> <width> <picture to write>   -> "P number-of-pages"
 param([Parameter(Mandatory)][string]$Jobs, [Parameter(Mandatory)][string]$Answers)
 $ErrorActionPreference = 'Stop'
@@ -37,7 +37,8 @@ foreach ($line in [IO.File]::ReadAllLines($Jobs, [Text.Encoding]::UTF8)) {
                 $picture = Wait-For ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
                 $result = Wait-For ($engines[$lang].RecognizeAsync($picture)) ([Windows.Media.Ocr.OcrResult])
             } finally { $stream.Dispose() }
-            $out.WriteLine('R')
+            $angle = if ($null -eq $result.TextAngle) { 0.0 } else { [double]$result.TextAngle }
+            $out.WriteLine([string]::Format($plain, "R`t{0:0.##}", $angle))
             foreach ($row in $result.Lines) {
                 foreach ($word in $row.Words) {
                     $box = $word.BoundingRect

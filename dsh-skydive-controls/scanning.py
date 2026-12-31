@@ -4,9 +4,11 @@ Recognition misreads now and then, and a wrong digit looks like a right one. So 
 which knows the words, and for English, which is far better with digits, each in two sizes. A figure on which the readings do
 not agree is marked as unsure. The page comes back as rows of cells, like it is laid out.
 """
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import math
+import os
 from pathlib import Path
 import re
 import statistics
@@ -15,10 +17,12 @@ import tempfile
 import time
 
 from com import OfficeError
+import kana
 
 PICTURES = frozenset('.png .jpg .jpeg .bmp .gif .tif .tiff .webp'.split())
 SCRIPT = Path(__file__).with_name('ocr.ps1')
 MOST_PAGES = 30  # of one file
+GROUP = 10  # files that are read side by side
 UNSURE = '〔?〕'
 COARSE = 11  # dots: height of a line of writing below which digits are guessed
 _CJK = re.compile(r'[\u3040-\u30ff\u3400-\u9fff]')
@@ -26,6 +30,7 @@ _SIGNS = str.maketrans({'．': '.', '。': '.', '·': '.', '，': ',', '、': ',
 _LETTERS = str.maketrans('OoQDlI|iSBZ', '00001111582')
 _NUMERIC = re.compile(r'\(?-?[¥$€]?\s*-?\(?[\dOoQDlI|iSBZ][\dOoQDlI|iSBZ\s,.]*%?\)?')
 _cache = {}  # (path, size, time) -> pages
+_DRAWERS = ThreadPoolExecutor(4, 'skydive-draw')
 
 
 @dataclass
@@ -68,6 +73,7 @@ def digits(text):
 
 
 _FIGURE = re.compile(r'(?P<sign>[¥Y#V*]?-?)(?P<number>\d(?:[\d.,]*\d)?)(?P<rest>%?)')
+_CODE = re.compile(r'(?![YV]\d)[A-Z][A-Za-z]{0,3}-?\d[\d-]{5,}')
 _DATED = re.compile(r'[年月日号時时分第页頁]')
 
 
@@ -75,7 +81,10 @@ def _figures(words):
     """The figures among the words of an English reading: (x, y, width, height, text). Signs around them are left out."""
     out = []
     for x, y, w, h, text, *_ in words:
-        text = text.translate(_SIGNS)
+        text = re.sub(r"(?<=\d)[′'’‘´`](?=\d{3})", ',', text.translate(_SIGNS))
+        if _CODE.fullmatch(text) and .3 * h < w / len(text) < .85 * h:  # INV-20260001, T1234567890123
+            out.append((x, y, w, h, text))
+            continue
         if re.fullmatch(r'\D?[\doOlI|,.]+%?', text) and len(digits(text)) >= 2:
             text = text[0] + text[1:].translate(_LETTERS)  # 1000.oo
         if not re.search(r'\d', text) or len(re.sub(r'[\d.,%¥()-]', '', text)) > max(6, len(digits(text))):
@@ -115,6 +124,8 @@ def fuse(chinese, again, english, more):
             written = _joined(under)
             if _DATED.search(written) or len(digits(text)) < 3 and (under and not re.search(r'\d', written) or not under and not text.endswith('%')):
                 continue
+            if len(kana.KANA.findall(written)) > len(digits(written)):
+                continue  # プデ looks like 703 to the English reading
             theirs = [_joined(_there(box, rest))] if _there(box, rest) else []
             votes = [digits(v) for v in (*theirs, written, _joined(_there(box, again)))]
             mine = digits(text)
@@ -128,6 +139,11 @@ def fuse(chinese, again, english, more):
             if point and re.search(r'\.\d\d$', point[0]) and not re.search(r'\.\d\d$', text):
                 text = point[0]
             unsure = not same or bool(theirs) and digits(theirs[0]) != mine
+            if _CODE.fullmatch(text):  # the letters before a number count too
+                letters = [re.match(r'[A-Za-z]*', v)[0] for v in (text, *theirs, written, _joined(_there(box, again))) if digits(v) == mine]
+                usual = Counter(v.upper() for v in letters or ['']).most_common(1)[0]
+                unsure |= usual[1] < 2 or len(theirs) == 1 and usual[1] == 2 and len(letters) > 3
+                text = next((v for v in letters if v.upper() == usual[0]), '') + text[re.match(r'[A-Za-z]*', text).end():]
             found.append((x, y, w, h, text, unsure))
             taken.update(id(o) for o in under)
     out = list(found)
@@ -212,7 +228,7 @@ def layout(words):
     return out
 
 
-_SIMPLE = frozenset('门发车东书这们时会国个说对长马见贝开关问间单价额税项业务员农历买卖张级红细给结线组织经纪约纸统销钱铁银错锁镇页预题风飞饭馆验鱼鸟龙齐为义乐习乡')
+_SIMPLE = frozenset('门发车东书这们时说对长马见贝开关问间单价额项业务员农历买卖张级红细给结线组织经纪约纸统销钱铁银错锁镇页预题风飞饭馆验鱼鸟龙齐为义乐习乡')
 
 
 def _simplified(words):
@@ -220,14 +236,28 @@ def _simplified(words):
     return sum(c in _SIMPLE for w in words for c in w[4]) >= 2
 
 
-def _japanese(text):
-    """Kana alone prove little, a page that is turned looks full of them. The small words between are what counts."""
-    return len(re.findall(r'[のをはがにでともしてすまるたな]', text)) > max(8, .08 * len(text))
+_SPLINTERS = re.compile('[亻冫丿亍礻匕厶卜囗廾彐乂氵歹仂兯朩讠扒朰乇℃]')  # what the Chinese recognition makes of katakana
+
+
+_JAPANESE_WORDS = re.compile('株式会社|有限会社|合同会社|御中|請求|登録番|消費税|発行日|支払|領収|納品|見積')
+
+
+def _maybe_japanese(words):
+    text = ''.join(w[4] for w in words)
+    splinters = len(_SPLINTERS.findall(text))
+    return len(words) > 5 and (bool(_JAPANESE_WORDS.search(text)) or splinters > max(3, .04 * len(text)) or not _simplified(words))
+
+
+def _japanese(words, page, scale):
+    """Whether a page that was read in Japanese is a Japanese one. Kana alone prove little, a page that is turned looks full of
+    them. They have to look like what they were read as."""
+    count, share = kana.shares(words)
+    return count >= 6 and share > .08 and kana.belief(words, page, scale) > .75
 
 
 def _shared(jobs, check, limit):
     """Hand jobs to Windows, several at the same time."""
-    several = min(3, 1 + len(jobs) // 9)
+    several = min(max(2, min(6, (os.cpu_count() or 4) // 2)), 1 + len(jobs) // 6)
     if several == 1:
         return _run(jobs, check, limit)
     with ThreadPoolExecutor(several) as pool:
@@ -235,6 +265,23 @@ def _shared(jobs, check, limit):
     out = [None] * len(jobs)
     for n, part in enumerate(parts):
         out[n::several] = part
+    return out
+
+
+class Reading(list):
+    """The words of a picture. Windows straightens a page that is tilted; the places belong to the straight one."""
+    angle = 0.0
+
+
+def _turned(words, angle, middle):
+    """The words of a reading with their places turned by an angle around the middle of the page."""
+    if abs(angle) < .05:
+        return words
+    c, s, (mx, my) = math.cos(math.radians(angle)), math.sin(math.radians(angle)), middle
+    out = []
+    for x, y, w, h, text in words:
+        dx, dy = x + w / 2 - mx, y + h / 2 - my
+        out.append((mx + dx * c - dy * s - w / 2, my + dx * s + dy * c - h / 2, w, h, text))
     return out
 
 
@@ -263,7 +310,8 @@ def _run(jobs, check, limit):
         for line in answers.read_text('utf-8').splitlines() if answers.exists() else ():
             part = line.split('\t')
             if part[0] == 'R':
-                out.append([])
+                out.append(Reading())
+                out[-1].angle = float(part[1]) if len(part) > 1 else 0.0
             elif part[0] == 'W' and out:
                 out[-1].append((*map(float, part[1:5]), '\t'.join(part[5:])))
             elif part[0] == 'P':
@@ -296,20 +344,21 @@ def _scale(page, across):
 def _jobs(page, folder, name, lang):
     """What to read of a page, and the factor of each size against the first one."""
     from PIL import Image
-    out, first = [], None
+    out, todo, first = [], [], None
     # letters of a page across its long side: two sizes for the words and two for the figures
     for lang, across in ((lang, 1750), (lang, 2250), ('en-GB', 1450), ('en-GB', 2050)):
         factor = _scale(page, across)
         first = first or factor
         path = folder / f'{name}-{lang[:2]}{across}.bmp'
-        page.resize([max(40, round(v * factor)) for v in page.size], Image.LANCZOS).save(path)
+        todo.append(([max(40, round(v * factor)) for v in page.size], path))
         out.append((('read', path, lang), factor / first))
+    list(_DRAWERS.map(lambda item: page.resize(item[0], Image.LANCZOS).save(item[1]), todo))
     return out
 
 
-def _missed(page, words, scale):
+def _missed(page, words, scale, between=.25):
     """Boxes (left, top, right, bottom) of what looks like writing where nothing was read. The recognition loses short words
-    that stand alone, like 合计 or 一月 in a table."""
+    that stand alone, like 合计 or 一月 in a table. `between` is the gap inside of one sign: ミ and ニ have larger ones."""
     import numpy
     ink = numpy.asarray(page) < 140
     high = statistics.median(w[3] for w in words) / scale
@@ -330,7 +379,7 @@ def _missed(page, words, scale):
     ink[ink.mean(axis=1) > .4] = False  # lines of a table
     ink[:, ink.mean(axis=0) > .4] = False
     out = []
-    for top, bottom in runs(ink.any(axis=1), .25 * high):
+    for top, bottom in runs(ink.any(axis=1), between * high):
         if .4 * high <= bottom - top <= 2.2 * high:
             for left, right in runs(ink[top:bottom].any(axis=0), 1.2 * high):
                 inside = ink[top:bottom, left:right]
@@ -340,7 +389,7 @@ def _missed(page, words, scale):
     return out[:60]
 
 
-def _once_more(missed, ready, folder, lang, check):
+def _once_more(missed, ready, folder, langs, check):
     """{name: (words found now, number of places still unread)}. Each place is read as a line that says the same three times:
     what stands alone is overlooked, a line is not."""
     from PIL import Image
@@ -357,7 +406,7 @@ def _once_more(missed, ready, folder, lang, check):
                 sheet.paste(row, (40 + copy * (row.width + 40), 40 + 90 * n))
         path = folder / f'{name}-again.bmp'
         sheet.save(path)
-        jobs.append(('read', path, lang))
+        jobs.append(('read', path, langs[name]))
         lines.append((name, boxes, rows))
     out = {}
     for (name, boxes, rows), answer in zip(lines, _shared(jobs, check, 60)):
@@ -371,6 +420,10 @@ def _once_more(missed, ready, folder, lang, check):
             text = max(copies, key=copies.count)
             if re.search(r'\w', text) and copies.count(text) >= 2:
                 words.append((*(v * scale for v in (box[0], box[1], box[2] - box[0], box[3] - box[1])), text))
+                continue
+            sign = kana.guess(ready[name][2], (box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1)) if langs[name] == 'ja' and box[2] - box[0] < 1.4 * (box[3] - box[1]) else ''
+            if sign:
+                words.append((*(v * scale for v in (box[0], box[1], box[2] - box[0], box[3] - box[1])), sign))
             else:
                 left_over += 1
         out[name] = words, left_over
@@ -408,10 +461,10 @@ def read(paths, check=lambda: None, lang=None, limit=140.0, layers=None):
             out[path] = _cache[stamps[path]]
         else:
             waiting.append(path)
-    for start in range(0, len(waiting), 8):
+    for start in range(0, len(waiting), GROUP):
         if time.monotonic() - begun > limit * .75:
             break
-        for path, pages in _read(waiting[start:start + 8], check, lang or 'zh-Hans-CN', lang is None, layers).items():
+        for path, pages in _read(waiting[start:start + GROUP], check, lang or 'zh-Hans-CN', lang is None, layers).items():
             out[path] = pages
             if isinstance(pages, list):
                 _cache[stamps[path]] = pages
@@ -421,6 +474,7 @@ def read(paths, check=lambda: None, lang=None, limit=140.0, layers=None):
 
 
 def _read(paths, check, lang, find_out, layers):
+    from PIL import Image
     out, sheets = {}, []  # sheets: (path, number, source)
     with tempfile.TemporaryDirectory(prefix='skydive-read-', ignore_cleanup_errors=True) as place:
         folder = Path(place)
@@ -429,16 +483,19 @@ def _read(paths, check, lang, find_out, layers):
                 sheets.append((path, 0, path))
         papers = [p for p in paths if p.suffix.lower() == '.pdf']
         if papers:
-            told = _run([('draw', p, 1, 2000, folder / f'd{n}-1.png') for n, p in enumerate(papers)], check, 90)
+            told = _shared([('draw', p, 1, 2000, folder / f'd{n}-1.png') for n, p in enumerate(papers)], check, 90)
             more = [(n, p, i) for n, (p, count) in enumerate(zip(papers, told)) if isinstance(count, int) for i in range(2, min(count, MOST_PAGES) + 1)]
             if more:
-                _run([('draw', p, i, 2000, folder / f'd{n}-{i}.png') for n, p, i in more], check, 120)
+                _shared([('draw', p, i, 2000, folder / f'd{n}-{i}.png') for n, p, i in more], check, 120)
             for n, (p, count) in enumerate(zip(papers, told)):
                 if isinstance(count, str):
                     out[p] = f'Windows cannot show this PDF ({count[:80]})'
                 else:
                     sheets += [(p, i - 1, folder / f'd{n}-{i}.png') for i in range(1, min(count, MOST_PAGES) + 1)]
         ready = {}  # name: (path, number, page)
+        japanese = set()
+        if not find_out and lang == 'ja':
+            japanese.update(f's{n}' for n in range(len(sheets)))
         for n, (path, number, source) in enumerate(sheets):
             check()
             try:
@@ -451,35 +508,62 @@ def _read(paths, check, lang, find_out, layers):
         def readings(names, lang=lang):
             jobs = {name: _jobs(ready[name][2], folder, name, lang) for name in names}
             answers = iter(_shared([job for listed in jobs.values() for job, _ in listed], check, 150))
-            return {name: [a if isinstance(a, str) else [(x / f, y / f, w / f, h / f, t) for x, y, w, h, t in a] for (_, f), a in zip(listed, answers)] for name, listed in jobs.items()}
+            out = {}
+            for name, listed in jobs.items():
+                path, number, page = ready[name]
+                got, scale = list(zip(listed, answers)), _scale(page, 1750)
+                angle = next((a.angle for _, a in got if isinstance(a, Reading) and len(a) > 5), 0.0)
+                middle = page.width * scale / 2, page.height * scale / 2
+                if abs(angle) > .15:
+                    ready[name] = path, number, page.rotate(angle, resample=Image.BICUBIC, fillcolor=255)
+                out[name] = [a if isinstance(a, str) else _turned([(x / f, y / f, w / f, h / f, t) for x, y, w, h, t in a], a.angle - angle, middle) for (_, f), a in got]
+            return out
         found = readings(ready)
-        poor = {name: ready[name][2] for name, got in found.items() if isinstance(got[0], list) and _sense(got[0]) < 40}
+
+        def find_japanese(names):
+            odd = [name for name in names if isinstance(found[name][0], list) and _maybe_japanese(found[name][0])]
+            straight = {name: ready[name] for name in odd}
+            for name, got in (readings(odd, 'ja') if odd else {}).items():
+                page = ready[name][2]
+                if isinstance(got[0], list) and _japanese(got[0], page, _scale(page, 1750)):
+                    found[name] = got
+                    japanese.add(name)
+                else:
+                    ready[name] = straight[name]
+        if find_out:
+            find_japanese(list(found))
+        poor = {name: ready[name][2] for name, got in found.items() if name not in japanese and isinstance(got[0], list) and _sense(got[0]) < 40}
+        turned = []
         for name, (better, angle) in (_upright(poor, folder, lang, check) if poor else {}).items():
             if better > 1.5 * _sense(found[name][0]) and better > 12:
                 path, number, page = ready[name]
                 ready[name] = path, number, page.rotate(angle, expand=True, fillcolor=255)
-                found.update(readings([name]))
-        if find_out:  # a page without any sign of simplified Chinese may be a Japanese one
-            odd = [name for name, got in found.items() if isinstance(got[0], list) and len(got[0]) > 5 and not _simplified(got[0])]
-            for name, got in (readings(odd, 'ja') if odd else {}).items():
-                if isinstance(got[0], list) and _japanese(''.join(t for *_, t in got[0])):
-                    found[name] = got
+                turned.append(name)
+        if turned:
+            found.update(readings(turned))
+            if find_out:
+                find_japanese(turned)
+        for name in japanese & set(found):
+            check()
+            page = ready[name][2]
+            found[name][:2] = [r if isinstance(r, str) else kana.settle(r, page, _scale(page, 1750)) for r in found[name][:2]]
         fused = {name: fuse(got[0], *([] if isinstance(r, str) else r for r in got[1:])) for name, got in found.items() if isinstance(got[0], list)}
         missed = {}
         for name, words in fused.items():
             if _sense(found[name][0]) >= 12:
                 page = ready[name][2]
-                boxes = _missed(page, words, _scale(page, 1750))
+                boxes = _missed(page, words, _scale(page, 1750), .45 if name in japanese else .25)
                 if boxes:
                     missed[name] = boxes
-        extra = _once_more(missed, ready, folder, lang, check) if missed else {}
+        extra = _once_more(missed, ready, folder, {name: 'ja' if name in japanese else lang for name in missed}, check) if missed else {}
         for name, (path, number, _) in ready.items():
             first = found[name][0]
             if isinstance(first, str):
                 out[path] = f'Windows cannot read this picture ({first})'[:160]
                 continue
             new, unread = extra.get(name, ([], 0))
-            rows = layout([*fused[name], *((*w, bool(re.search(r'\d', w[4])), True) for w in new)])
+            words = [*fused[name], *((*w, bool(re.search(r'\d', w[4])), True) for w in new)]
+            rows = layout(kana.runs(words) if name in japanese else words)
             own = (layers.get(path) or [])[number:number + 1]
             if own and own[0].strip():
                 known = {digits(t) for t in re.findall(r'[\d,.]+', own[0])}

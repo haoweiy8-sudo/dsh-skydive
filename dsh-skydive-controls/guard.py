@@ -33,7 +33,7 @@ _RISK = (
     ('grant', re.compile(r'^(?:同意|授权|允许|接受|許可|承認|承諾)(?:并.{0,6}|する)?$|\b(?:authorize|grant access|accept and)\b', re.I)),
 )
 _HARMLESS = re.compile(r'不(?:要)?(?:发送|删除|支付|提交|保存)|取消|撤销|しない|キャンセル|\b(?:cancel|undo|don.t)\b', re.I)
-REASONS = {'send': '发送或提交', 'delete': '删除或移除', 'pay': '付款或购买', 'system': '关机、重启或注销',
+REASONS = {'send': '发送或提交', 'mail': '发出这封邮件', 'delete': '删除或移除', 'pay': '付款或购买', 'system': '关机、重启或注销',
            'grant': '授权或同意条款', 'names': '读不到按钮名称', 'unnamed': '认不出要操作的控件', 'move': '移动内容',
            'link': '打开可能直接生效的链接', 'command': '在命令行里执行', 'enter': '在网页或聊天软件里按回车（可能会提交或发送）', 'model': '模型请求确认',
            'usage': '用量提醒'}

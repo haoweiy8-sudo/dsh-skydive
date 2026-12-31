@@ -33,11 +33,13 @@ from guard import (Activity, REASONS, caption_risk, icon_risk, keyboard_window, 
                    names_ready,
                    prepare_names, risk_of, spoken_answer, vague, worth_asking)
 from handoff import REJECT, mentions_ai, parse_handoff
+import byname
 import com
 import flows
 import marking
 import phrases
 import prompt_book
+import sentences
 from settings import FORGET, REMEMBER, Memory, home as settings_home, load_settings
 import targets
 from taskbar_apps import TaskbarApps
@@ -103,20 +105,24 @@ MAX_STEPS = 10000  # the user's choice; the token limit, the loop check and a re
 
 
 # Ends every request to the model. The runtime's own line asks for exactly one command, which contradicts BATCH_RULE.
-OUTPUT_RULE = ('Emit only command lines: every action whose target is visible now and that does not depend on seeing an earlier '
-               'result, in order; or reply with `say "..."` + `done` (never output `noop` to a direct user request). '
+OUTPUT_RULE = ('Emit only command lines: every action whose target is visible now or named without X and Y, and that does not depend '
+               'on reading an earlier result, in order; or reply with `say "..."` + `done` (never output `noop` to a direct user request). '
                'No thinking or prose.')
 ONE_ACTION_RULE = re.compile(r'^ *- For desktop UI navigation/clicking: operate in a \*\*1-action-per-step\*\*.*$',
                              re.M)
 BATCH_RULE = (
     '   - For desktop UI navigation/clicking: operate in a fast closed loop and finish in as FEW turns as possible, '
     'because every turn makes the user wait. In one turn emit, in order, every action whose target is already visible in '
-    'the CURRENT screenshot and that does not depend on seeing the result of an earlier one (at most 8 action lines): '
+    'the CURRENT screenshot and that does not depend on seeing the result of an earlier one (at most 12 action lines): '
     'all fields of a form with one `type "text" into "field name"` line each, together with its checkboxes; several '
     'toggles or list items; a click into a field followed by its text. The app checks every action against the real '
-    'screen and skips the rest of the turn when one fails or the window changed, so such a sequence is safe. Anything '
-    'that can be typed goes in ONE `type` line, never as a series of clicks on keys. Stop after an action whose result '
-    'you must see first: never batch across an app launch, page load, tab, menu, dialog, scroll or drag. An action that '
+    'screen and skips the rest of the turn when one fails, so such a sequence is safe. Anything '
+    'that can be typed goes in ONE `type` line, never as a series of clicks on keys. After an action that opens a window, '
+    'menu, dialog, tab or page, X and Y of this screenshot no longer count. Go on in the same turn all the same when you '
+    'know for certain what comes next (a menu entry, the button of a dialog you know, a field of the app you open), with '
+    'steps that NAME their target and give no X and Y: {"verb":"click","name":"另存为"}, `type "text" into "field or window '
+    'title"`, `hotkey ctrl+s into "window title"`. The app waits until that name shows up and presses nothing else. Never '
+    'guess such a name. Stop after an action whose result you must read first, and after a scroll or drag. An action that '
     'sends, submits, deletes, pays or closes something is always alone in its turn. Do not add `done` to a turn that '
     'acts. Do not spend a turn on moving the mouse, on focusing a window or field that `type ... into` reaches by name, '
     'or on checking again what the screenshot or the "Previous action" note already shows. As soon as they confirm the '
@@ -296,6 +302,24 @@ PARTIAL_LIMIT = 4
 CONTEXT_KEEP_S = 600
 
 
+def chinese_pc():
+    """Whether Windows itself is shown in Chinese."""
+    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 4
+
+
+_CHINESE = []
+
+
+def in_chinese(asr, pcm):
+    """Hear one utterance again with the language set to Chinese. The second reader is loaded when it is first needed."""
+    if not _CHINESE:
+        from skydive_agent.audio.asr import LocalSenseVoiceASR
+        if not hasattr(asr, 'cfg'):
+            return ''
+        _CHINESE.append(LocalSenseVoiceASR(replace(asr.cfg, language='zh'), auto_download=False))
+    return _CHINESE[0]._transcribe_sync(pcm, 16000)
+
+
 class EarlyTranscript:
     """Recognize an utterance during its end-of-speech silence so the text is ready when the end is confirmed.
 
@@ -305,6 +329,7 @@ class EarlyTranscript:
 
     def __init__(self, engine):
         self.asr = engine.asr
+        self.known = getattr(engine, '_known_names', None)
         silero = getattr(engine.vad, 'backend_name', None) == 'silero'
         self.threshold = engine.cfg.vad.silero_threshold if silero else None
         self.audio = bytearray()
@@ -366,10 +391,22 @@ class EarlyTranscript:
         self.task = None
         self.audio.clear()
         self.quiet_ms = 0.0
+        heard = None
         if task is not None:
             with suppress(Exception):
-                return (await task).text
-        return (await self.asr.transcribe(event.pcm, 16000)).text
+                heard = (await task).text
+        if heard is None:
+            heard = (await self.asr.transcribe(event.pcm, 16000)).text
+        return await asyncio.to_thread(self._settled, event.pcm, heard)
+
+    def _settled(self, pcm, heard):
+        """The words after the names were put right. If anything fails here, what was heard counts."""
+        with suppress(Exception):
+            import hearing
+            if chinese_pc() and hearing.foreign(heard):
+                heard = hearing.better(heard, in_chinese(self.asr, pcm))
+            return hearing.corrected(heard, *(self.known() if self.known else ((), ())))
+        return heard
 
 
 def capture(cfg, seq):
@@ -560,6 +597,7 @@ class Metered:
         if session is not None:
             await session.allow_usage()
             session.halted = session.shifted = False  # the model has a new screenshot to act on
+            session.changed = ''
             messages = without_picture(session, messages)
             messages = with_close_up(session, await with_facts(session, messages))
         lines = work.Lines()
@@ -719,6 +757,7 @@ def background_executor(coord_space, apps=None, agent=None):
 
     class BackgroundOnly(WindowsExecutor):
         screen = targets.Screen()
+        early = []  # steps on the desktop from before `work` was there
         work = None  # stays from request to request, so that "undo that" and "that chart" still mean something
 
         async def execute(self, cmd, frame):
@@ -733,6 +772,8 @@ def background_executor(coord_space, apps=None, agent=None):
             if verb not in OVERLAY_VERBS and verb not in ('done', 'note', 'brief', 'noop'):
                 session.only_work = direct and session.only_work is not False
             result = await self._execute(cmd, frame)
+            if result.ok and not direct and not session.replaying:
+                self._keep(session, result.command)
             if direct:
                 if agent is not None:
                     agent.post_action_settle_ms = 0  # nothing on the screen is waited for
@@ -747,6 +788,85 @@ def background_executor(coord_space, apps=None, agent=None):
                 agent.post_action_settle_ms = max(0,
                                                   round(session.settings.settle_ms - (time.monotonic() - since) * 1000))
             return result
+
+        def _keep(self, session, cmd):
+            """Remember a step on the desktop, so that the user can have the work kept as a flow."""
+            step = byname.step_of(cmd, session.touch)
+            if step is None:
+                return
+            if self.work is not None:
+                self.work.flow.desk(step, session.goal or '')
+            else:  # the tools for documents take a moment to load, which no click should wait for
+                self.early = [*self.early, (step, session.goal or '')][-flows.MOST_RECORD:]
+
+        def _tools(self):
+            if self.work is None:
+                self.work = work.Work(self.screen, home=settings_home())
+                for step in self.early:
+                    self.work.flow.desk(*step)
+                self.early = []
+            return self.work
+
+        def _touched(self, session, root, **more):
+            with suppress(Exception):
+                session.touch = {'window': bg._window_title(root), 'class': bg._class_name(root), **more}
+
+        async def _by_name(self, session, cmd, point):
+            """A click without a place: find the one control with this name in the windows in front."""
+            label = targets.click_label(cmd)
+            _, control = await asyncio.to_thread(byname.spot, self.screen, label, byname.APPEAR_S if session.changed else .5, session.check_work)
+            x, y = targets.model_point(point, control.x, control.y)
+            return ActionCommand(cmd.verb, {**cmd.args, 'x': x, 'y': y, 'label': label}, cmd.raw)
+
+        async def replay(self, session, step):
+            """One step of a flow on the desktop. The same checks and questions as for any other step."""
+            op, point, screen = step.get('op'), to_screen(None), self.screen
+            session.halted = session.stale = False
+            session.changed, session.touch = 'replay', {}
+
+            async def do(verb, **args):
+                got = await self._execute(ActionCommand(verb, args, json.dumps({'verb': verb, **args}, ensure_ascii=False)), None)
+                if not got.ok and session.stale:  # the user was active for a moment; the target is found anew
+                    session.stale = session.halted = False
+                    got = await self._execute(ActionCommand(verb, args, got.command.raw), None)
+                if not got.ok:
+                    raise targets.TargetError(str(got.error))
+                return got
+            if op in ('open_app', 'open_url'):
+                before = self._desk()
+                await do(op, text=step['text'])
+                await self._arrived(session, before)
+                bg.forget_keyboard_target()
+                return
+            if op == 'window':
+                await do(op, action=step['action'], text=step['text'])
+                return
+            if op == 'wait_for':
+                got = await do(op, text=step['text'], ms=step.get('ms') or 30000)
+                if 'did not appear' in got.command.raw:
+                    raise targets.TargetError(f'「{step["text"][:40]}」一直没有出现')
+                return
+            root = await asyncio.to_thread(byname.patiently, lambda: byname.window(screen, step.get('window', ''), step.get('class', '')), byname.REPLAY_S, session.check_work)
+            if not root:
+                raise targets.TargetError(f'没有找到窗口「{step.get("window", "")[:40]}」')
+            title = await asyncio.to_thread(bg._window_title, root)
+            if op in targets.CLICKS:
+                _, control = await asyncio.to_thread(byname.spot, screen, step['name'], byname.REPLAY_S, session.check_work, root)
+                x, y = targets.model_point(point, control.x, control.y)
+                await do(op, x=x, y=y, label=step['name'])
+            elif op == 'type':
+                await asyncio.to_thread(screen.work_in, root)
+                await do('type', text=step['text'], into=step.get('field') or title)
+            elif op == 'keys':
+                await do('hotkey', keys=step['keys'], into=title)
+            elif op == 'scroll':
+                box = dict(await asyncio.to_thread(screen.layout)).get(root)
+                if box is None:
+                    raise targets.TargetError(f'窗口「{title[:40]}」现在看不到')
+                x, y = targets.model_point(point, (box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+                await do('scroll', x=x, y=y, dx=step.get('dx') or 0, dy=step.get('dy') or 0)
+            else:
+                raise targets.TargetError(f'这一步（{step.get("what") or op}）不能重放')
 
         async def _progress(self, session, result, frame):
             """Tell "the same button again, on the next page" from "the same button again, to no effect".
@@ -783,7 +903,7 @@ def background_executor(coord_space, apps=None, agent=None):
                 limit = max(500, min(int(float(cmd.args.get('ms') or 15000)), WAIT_FOR_MAX_MS)) / 1000
             except (TypeError, ValueError):
                 limit = 15.0
-            session.halted, began = True, time.monotonic()  # the rest of the turn was planned for the old screen
+            session.changed, began = 'wait', time.monotonic()  # places of the old screenshot no longer hold
 
             def there():
                 fronts = self.screen.visible()
@@ -800,6 +920,7 @@ def background_executor(coord_space, apps=None, agent=None):
             note = f'"{text[:60]}" is on the screen now, after {gone:.1f} s' if found else \
                 f'"{text[:60]}" did not appear within {gone:.0f} s. Look at the screenshot: it may have failed or be called something else'
             session.waits = 0 if found else getattr(session, 'waits', 0) + 1
+            session.halted |= not found
             if session.waits > 1:
                 note += (f'. That was wait number {session.waits} in vain. Unless something is visibly loading, do not wait again: open it yourself, '
                          'or work on the file directly with the steps excel, word, slides or files')
@@ -837,6 +958,7 @@ def background_executor(coord_space, apps=None, agent=None):
         async def _execute(self, cmd, frame):
             session = owner()
             session.check_work()
+            session.touch = {}
             verb, text = cmd.verb.lower(), str(cmd.args.get('text') or '')
             point = to_screen(frame)
             if verb == 'mark':
@@ -910,7 +1032,7 @@ def background_executor(coord_space, apps=None, agent=None):
                 shown = self._desk()
                 result = await super().execute(cmd, frame)
                 if result.ok:
-                    session.opened = before
+                    session.opened, session.changed = before, 'open'
                     if frame is not None and not session.urgent:
                         await self._arrived(session, shown)
                     session.acted_at = time.monotonic()
@@ -919,6 +1041,12 @@ def background_executor(coord_space, apps=None, agent=None):
                 session.selected = None
             if session.halted:
                 return missed(cmd, 'Skipped: an earlier action of this turn failed or changed the window')
+            nameless = verb in targets.CLICKS and None in (cmd.args.get('x'), cmd.args.get('y')) and bool(targets.click_label(cmd))
+            if session.changed and frame is not None and not (nameless or verb == 'window' or (
+                    verb in ('press', 'hotkey', 'type') and (session.changed == 'open' or cmd.args.get('into') or verb == 'type' and targets.typed(cmd)[1]))):
+                session.halted = True
+                return missed(cmd, 'Skipped: an earlier action of this turn failed or changed the window. After that, only steps go on that name '
+                                   'their target and give no X and Y')
             if verb == 'window':
                 try:
                     now = await asyncio.to_thread(self.screen.arrange, str(cmd.args.get('action') or ''), text.strip())
@@ -935,9 +1063,11 @@ def background_executor(coord_space, apps=None, agent=None):
                     # Without names no control can be recognised, so say so instead of quietly not checking.
                     await session.require('names', '无法核对点的是不是对的按钮，也不会在发送、删除等操作前自动询问，仍要继续吗？')
             try:
+                if nameless:
+                    cmd = await self._by_name(session, cmd, point)
                 if verb in (*targets.CLICKS, 'scroll', 'drag'):
                     targets.placed(cmd, *(('x1', 'y1', 'x2', 'y2') if verb == 'drag' else ('x', 'y')))
-                layout = session.layout_of(frame) if verb not in ('press', 'hotkey', 'type') else None
+                layout = session.layout_of(frame) if verb not in ('press', 'hotkey', 'type') and not nameless else None
                 if verb in targets.CLICKS:
                     result = await self._click(session, cmd, frame, point, layout)
                 elif verb == 'drag':
@@ -965,13 +1095,12 @@ def background_executor(coord_space, apps=None, agent=None):
             if session.halted:
                 return missed(cmd, 'Skipped: an earlier action of this turn failed')
             if session.work is None:
-                if self.work is None:
-                    self.work = work.Work(self.screen, home=settings_home())
-                session.work = self.work
+                session.work = self._tools()
             tool, loop, stopped = session.work, asyncio.get_running_loop(), work.Stopper()
 
             async def ask(reason, detail):
-                if not session.settings.confirm or reason in session.granted and reason != 'delete':
+                # a letter cannot be taken back, so its recipient is shown every time
+                if reason != 'mail' and (not session.settings.confirm or reason in session.granted and reason != 'delete'):
                     return
                 await session.require(reason, detail)
 
@@ -983,8 +1112,23 @@ def background_executor(coord_space, apps=None, agent=None):
                     raise com.Declined(detail) from None
                 finally:
                     com.WORKER.waiting += time.monotonic() - began
-            tool.permit, tool.words = permit, lambda: session.goal or ''
+            async def again(step):
+                CURRENT.set(session)  # this runs as a task of its own
+                await self.replay(session, step)
+
+            def desk(step):  # on the automation thread too: the flow waits until the step on the desktop is done
+                began = time.monotonic()
+                try:
+                    asyncio.run_coroutine_threadsafe(again(step), loop).result()
+                except (asyncio.CancelledError, concurrent.futures.CancelledError):
+                    raise com.Declined('stopped') from None
+                except ValueError as error:
+                    raise com.OfficeError(str(error)) from None
+                finally:
+                    com.WORKER.waiting += time.monotonic() - began
+            tool.permit, tool.words, tool.desktop = permit, lambda: session.goal or '', desk
             brief = ActionCommand(verb, cmd.args, work.short({'verb': verb, **cmd.args}))
+            session.replaying = verb == 'flow'
             try:
                 told = await asyncio.to_thread(tool.run, verb, cmd.args, stopped)
             except com.Declined:
@@ -999,6 +1143,8 @@ def background_executor(coord_space, apps=None, agent=None):
             except Exception as error:
                 session.halted = True
                 return missed(brief, f'Not done, the step itself failed ({type(error).__name__}: {str(error)[:160]}). Take another way{self._stuck(session, brief)}')
+            finally:
+                session.replaying, session.changed = False, ''
             session.misses, session.acted_at = 0, time.monotonic()
             return ActionResult(ActionCommand(verb, cmd.args, f'{brief.raw}  # result: {told}'), ok=True)
 
@@ -1261,6 +1407,7 @@ def background_executor(coord_space, apps=None, agent=None):
             if shell:
                 return await self._press_taskbar(session, cmd, exact, aimed.control, point)
             windows = await asyncio.to_thread(self.screen.windows)
+            await asyncio.to_thread(self._touched, session, aimed.root, name=aimed.control.name if aimed.checked else '')
             result = await super().execute(exact, frame)
             if result.ok:
                 self.screen.field = (aimed.root, aimed.control.x, aimed.control.y) if aimed.control.edit else None
@@ -1277,7 +1424,9 @@ def background_executor(coord_space, apps=None, agent=None):
                 same = await asyncio.to_thread(unchanged)
                 if not same:
                     session.acted_at = time.monotonic()  # something is opening or moving: give it the full time
-                session.halted |= not aimed.checked or not same
+                session.halted |= not aimed.checked
+                if not same:
+                    session.changed = 'click'
             return result
 
         async def _press_taskbar(self, session, cmd, exact, control, point):
@@ -1295,10 +1444,12 @@ def background_executor(coord_space, apps=None, agent=None):
                         session.cursor.end()
                         raise
             before = await asyncio.to_thread(self.screen.front)
-            session.halted = True  # another window is in front now: look first
+            session.changed = 'click'  # another window is in front now
+            session.touch = {'taskbar': True, 'name': control.name}
             try:
                 note = await asyncio.to_thread(press)
             except (ValueError, OSError) as exc:
+                session.halted = True
                 return missed(cmd, f'The taskbar button did not work: {exc}. Use open_app with the app name instead')
             session.opened, self.screen.field = before, None
             session.acted_at = time.monotonic()
@@ -1325,8 +1476,9 @@ def background_executor(coord_space, apps=None, agent=None):
                 return targets.plan_press(screen, [str(key).lower() for key in args.get('keys') or ('',)],
                                           args.get('into') or '', opened=opened)
             held, session.selected = session.selected, None
-            planned = await asyncio.to_thread(plan)
+            planned = await asyncio.to_thread(byname.patiently, plan, byname.APPEAR_S if session.changed else 0, session.check_work)
             session.check_work()
+            await asyncio.to_thread(self._touched, session, planned.root, field=planned.field.name if planned.field else '', text=text)
             session.shifted |= planned.scrolled  # positions of this turn's screenshot no longer hold
             waiting = await asyncio.to_thread(screen.blocked, planned.root)
             if waiting is not None:
@@ -1344,7 +1496,7 @@ def background_executor(coord_space, apps=None, agent=None):
                                               '{"verb":"window","action":"front","text":"window title"}')
                 x, y = targets.model_point(point, tile.x, tile.y)
                 result = await super().execute(ActionCommand('click', {'x': x, 'y': y}, cmd.raw), frame)
-                session.halted = True  # another window is opening: look first
+                session.changed = 'open'  # another window is opening
                 return replace(result, command=ActionCommand(cmd.verb, args,
                                                              f'{cmd.raw}  # this start page takes no ctrl+n, so its "{tile.name}" was pressed instead'))
             await asyncio.to_thread(screen.work_in, planned.root)
@@ -1581,7 +1733,19 @@ def make_engine(cfg, asr, *, llm=None, apps=None):
         runtime._FAST_OUTPUT = OUTPUT_RULE  # in this process only; the installed file stays as it is
     engine._base_prompt = engine.memory.system_prompt = windows_prompt(engine.memory.system_prompt)
     engine._taskbar_apps = apps
+    engine._known_names = lambda: known_names(engine)
     return engine
+
+
+def known_names(engine):
+    """What the user may call by name: the programs in their taskbar and their saved flows."""
+    apps = getattr(engine, '_taskbar_apps', None)
+    own = tuple(entry.name for entry in apps.entries) if apps is not None else ()
+    saved = ()
+    with suppress(Exception):
+        import flows
+        saved = tuple(flows.Store(settings_home()).all())
+    return own, saved
 
 
 async def reach_bridge(http, cfg=None):
@@ -1879,6 +2043,8 @@ class VoiceSession:
         self.names, self.unnamed, self.allowed, self.layouts, self.drags = None, set(), set(), {}, {}
         self.hinted, self.close_up, self.zoomed = False, None, None  # for circling things exactly
         self.halted, self.opened = False, None
+        self.changed = ''  # an action of this turn has changed the windows: 'open', 'click', 'wait'
+        self.touch, self.replaying = {}, False  # what the last step was done on; whether a flow is running
         self.acted_at, self.asked = 0.0, 0  # time of the last delivered action; number of questions put to the user
         self.facts, self.reviewing = None, False
         self.jotted, self.steering = [], False  # the model's notes of the running task
@@ -2285,7 +2451,8 @@ class VoiceSession:
 
     async def take_turn(self):
         """Pace the next on-screen action and stand back while the user acts or speaks."""
-        rest = self.settings.pace - (time.monotonic() - self.acted_at)  # the model's own thinking time counts too
+        # The pause lets the user follow what the model does; a flow is known to them. The model's own thinking time counts too.
+        rest = (0 if self.replaying else self.settings.pace) - (time.monotonic() - self.acted_at)
         if rest > 0:
             await asyncio.sleep(rest)
         try:
@@ -2313,7 +2480,7 @@ class VoiceSession:
         self.hinted, self.close_up, self.zoomed = False, None, None
         # layouts stay: a new task may start from the last picture
         self.names, self.unnamed, self.allowed, self.drags = None, set(), set(), {}
-        self.halted, self.opened = False, None
+        self.halted, self.opened, self.changed = False, None, ''
         self.facts, self.reviewing = None, False
         self.looks, self.shifted, self.selected = {}, False, None
         self.only_work, self.blind, self.want_picture = None, False, False
@@ -2331,6 +2498,12 @@ class VoiceSession:
         self._report('working', None)
         self.screen = getattr(engine.executor, 'screen', None)
         try:
+            if isinstance(command, list):
+                left = await self._at_once(engine, command)
+                if left is None:
+                    remember(engine, text, replace(command[-1], raw='\n'.join(c.raw for c in command)))
+                    return {'status': 'completed', 'goal': text, 'instant': '\n'.join(c.raw for c in command)}
+                text, command = text + left, None
             if command is not None:
                 result = await engine.executor.execute(command, None)
                 if result.ok and command.verb == 'flow':
@@ -2360,6 +2533,42 @@ class VoiceSession:
             self.notes.doing('')
             self.working.clear()
             CURRENT.reset(token)
+
+    async def _at_once(self, engine, commands):
+        """Carry out the steps of a plain sentence. None when all of it is done, else what the model has to know."""
+        from skydive_agent.actions import background_input as bg
+        executor, done = engine.executor, []
+
+        def front():  # what is meant by "保存" is the window in front, not one that this program worked in before
+            root = self.screen.front() or next((root for root, _ in self.screen.windows()), 0)
+            if root:
+                self.screen.work_in(root)
+            return root
+        for command in commands:
+            verb = command.verb.lower()
+            if verb in ('press', 'hotkey', 'type', 'scroll') and self.screen is not None:
+                if self.changed == 'open':
+                    self.changed = ''
+                root = await asyncio.to_thread(front)
+                if verb == 'scroll':
+                    box = dict(await asyncio.to_thread(self.screen.layout)).get(root)
+                    if box is None:
+                        return self._begun(done)
+                    command = replace(command, args={**command.args, 'x': (box[0] + box[2]) // 2, 'y': (box[1] + box[3]) // 2})
+            before = executor._desk() if verb in ('open_app', 'open_url') and len(commands) > 1 else None
+            result = await executor.execute(command, None)
+            if not result.ok:
+                self.halted, self.changed = False, ''
+                return self._begun(done)
+            if before is not None:
+                await executor._arrived(self, before)
+                bg.forget_keyboard_target()
+            done.append(command.raw)
+        return None
+
+    @staticmethod
+    def _begun(done):
+        return f'\n[Already done, do not do it again: {" ; ".join(done)}]' if done else ''
 
     async def _persist(self, engine, text, command, source):
         """Perform one request. When it breaks off for a passing reason, go on from where it stopped."""
@@ -2400,7 +2609,9 @@ class VoiceSession:
         flow = flows.command(phrase, flows.Store(settings_home()))
         if flow is not None:
             return ActionCommand('flow', flow, work.short({'verb': 'flow', **flow}))
-        return instant_command(phrase, getattr(engine, '_taskbar_apps', None))
+        apps = getattr(engine, '_taskbar_apps', None)
+        steps = sentences.commands(phrase, lambda part: instant_command(part, apps))
+        return steps[0] if steps and len(steps) == 1 and steps[0].verb in ('open_app', 'open_url') else steps
 
     async def _work(self, engine, text, phrase, command, source):
         """Run a task and then the ones that wait for it."""

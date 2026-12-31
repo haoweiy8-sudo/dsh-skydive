@@ -8,8 +8,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 import re
+import time
+import unicodedata
 
 from com import OfficeError
+import japanese_bills
 import scanning
 import tables
 from tables import truthy
@@ -20,6 +23,7 @@ _WORDS = re.compile(rf'[{"".join(_DIGIT)}{"".join(_UNIT)}万萬亿億圆元圓�
 _MONEY = re.compile(r'(?<![\d.])-?\d{1,3}(?:,\d{3})+\.\d{2}(?!\d)|(?<![\d.,])-?\d+\.\d{2}(?!\d)')
 RATES = (0, 1, 1.5, 3, 5, 6, 9, 10, 11, 13, 16, 17)
 CHECKED, LOOK, TWICE, UNKNOWN = '已核对', '请核对', '重复', '没认出'
+PATIENCE = 840  # seconds for all files of one step
 _YELLOW, _RED = 0xCCF2FF, 0xCEC7FF
 
 
@@ -67,6 +71,9 @@ class Invoice:
     state: str = LOOK
     why: list = field(default_factory=list)
     unsure: set = field(default_factory=set)  # names of the fields that are not certain
+    currency: str = 'CNY'
+    kind: str = ''  # 請求書, 領収書 ... of a Japanese one
+    registration: str = ''  # 登録番号 of a Japanese one
 
 
 def _name(text):
@@ -75,11 +82,33 @@ def _name(text):
     return re.sub(r'\s+', '', text).strip(' :：.。，,').replace('(', '（').replace(')', '）')[:60]
 
 
+def _pointless(rows, total, words):
+    """Net and tax (in cents) from the row 合计 when the recognition has lost a decimal point: ¥14178 for ¥141.78. The digits
+    are taken only when net and tax then come to the total to the cent, so nothing is guessed."""
+    for row in rows:
+        line = re.sub(r'\s', '', ' '.join(c.text for c in row))
+        if '价税' in line or '小写' in line or '%' in line:
+            continue
+        found = re.findall(r'¥(-?[\d,]+)(\.\d{2})?(?![\d.])', line)
+        if len(found) != 2 or all(point for _, point in found):
+            continue
+        net, tax = (int(re.sub(r'\D', '', whole + point)) for whole, point in found)
+        if any(net + tax == wanted for wanted in (total, words) if wanted):
+            return net, tax
+    return None
+
+
+def _plain(name):
+    return unicodedata.normalize('NFKC', name)
+
+
 def understand(page, file='', number=1):
     """What an invoice says, with everything that could be held against something else checked."""
     out, rows = Invoice(file, number), page.rows
     text = '\n'.join(' | '.join(c.text for c in row) for row in rows)
     flat = re.sub(r'[ \t]', '', text)
+    if japanese_bills.fits(flat):
+        return japanese_bills.understand(page, out, LOOK, CHECKED)
     if not re.search(r'发票|价税合计|税额|票据|收据|小票|行程单|客票', flat):
         out.state, out.why = UNKNOWN, ['不像发票，没有读取金额']
         return out
@@ -165,6 +194,10 @@ def understand(page, file='', number=1):
                 break
             if len(re.findall(r'¥-?[\d,]+\.\d{2}(?!\d)', line)) == 2 and '%' not in line:
                 nets = [cents(m) for c in row for m in _MONEY.findall(c.text)][:2]
+    if out.total is None and out.words and re.search(rf'小写[)）]?\D{{0,6}}{out.words}(?!\d)', flat.replace(',', '')):
+        out.total = out.words  # the point is lost, the digits are those of the amount in words
+    if len(nets) < 2 and (out.total or out.words):
+        nets = _pointless(rows, out.total, out.words) or nets
     if nets:
         out.net, out.tax = nets[0], nets[1] if len(nets) > 1 else None
     if out.tax is None and re.search(r'免税|不征税', flat):
@@ -251,7 +284,10 @@ class Billing:
         """One row for each invoice, with everything checked that can be held against something else."""
         import com
         paths, layers = self._papers(args)
-        read = scanning.read(paths, com.check, layers=layers)
+        read, end = {}, time.monotonic() + PATIENCE
+        while len(read) < len(paths) and time.monotonic() < end:
+            left = [p for p in paths if p not in read]
+            read.update(scanning.read(left, com.check, layers=layers))
         late, listed, failed = [p for p in paths if p not in read], [], []
         for path in paths:
             pages = read.get(path)
@@ -266,12 +302,14 @@ class Billing:
         listed += failed
         seen, own = {}, _name(str(args.get('buyer') or ''))
         for one in listed:
-            if one.number and one.number in seen:
+            # two Japanese sellers may both have a number 001
+            key = (one.number, one.seller) if one.currency == 'JPY' else one.number
+            if one.number and key in seen:
                 one.state = TWICE
-                one.why.insert(0, f'和 {seen[one.number]} 是同一个发票号码')
+                one.why.insert(0, f'和 {seen[key]} 是同一个发票号码')
             elif one.number:
-                seen[one.number] = one.file + (f' 第 {one.page} 页' if one.page > 1 else '')
-            if own and one.state != UNKNOWN and one.buyer != own:
+                seen[key] = one.file + (f' 第 {one.page} 页' if one.page > 1 else '')
+            if own and one.state != UNKNOWN and _plain(one.buyer) != _plain(own):
                 one.why.append(f'抬头是“{one.buyer or "没读到"}”，应为“{own}”')
                 one.unsure.add('buyer')
                 one.state = LOOK if one.state == CHECKED else one.state
@@ -285,26 +323,38 @@ class Billing:
         sheet = self.new_sheet(book, name)
         if empty:
             first.Delete()
+        japanese = any(one.currency == 'JPY' for one in listed)
         names = ['文件', '发票号码', '开票日期', '销售方', '购买方', '金额', '税额', '价税合计', '税率', '核对', '说明']
         fields = ['', 'number', 'day', 'seller', 'buyer', 'net', 'tax', 'total', '', '', '']
         value = lambda c: None if c is None else c / 100
-        self.write_table(sheet, names, [[one.file + (f' 第 {one.page} 页' if one.page > 1 else ''), one.number, tables.serial(datetime(one.day.year, one.day.month, one.day.day)) if one.day else None,
-                                         one.seller, one.buyer, value(one.net), value(one.tax), value(one.total), None if one.rate is None else one.rate / 100, one.state, '；'.join(one.why)] for one in listed],
-                         looks=['', '@', 'yyyy-mm-dd', '', '', '#,##0.00', '#,##0.00', '#,##0.00', '0.#%', '', ''])
+        table = [[one.file + (f' 第 {one.page} 页' if one.page > 1 else ''), one.number, tables.serial(datetime(one.day.year, one.day.month, one.day.day)) if one.day else None,
+                                         one.seller, one.buyer, value(one.net), value(one.tax), value(one.total), None if one.rate is None else one.rate / 100, one.state, '；'.join(one.why)] for one in listed]
+        looks = ['', '@', 'yyyy-mm-dd', '', '', '#,##0.00', '#,##0.00', '#,##0.00', '0.#%', '', '']
+        if japanese:  # behind the others, so that every column keeps its place
+            names += ['币种', '单据', '登録番号']
+            fields += ['', '', 'registration']
+            looks += ['', '', '@']
+            table = [[*row, one.currency if one.state != UNKNOWN or one.total else '', one.kind or ('发票' if one.state != UNKNOWN else ''), one.registration] for row, one in zip(table, listed)]
+        self.write_table(sheet, names, table, looks=looks)
         for r, one in enumerate(listed, 2):
+            if one.currency == 'JPY':
+                sheet.Range(sheet.Cells(r, 6), sheet.Cells(r, 8)).NumberFormat = '#,##0'
             if one.state != CHECKED:
                 sheet.Cells(r, 10).Interior.Color = _RED if one.state == TWICE else _YELLOW
             for c, key in enumerate(fields, 1):
                 if key and key in one.unsure:
                     sheet.Cells(r, c).Interior.Color = _YELLOW
-        self.origin(sheet, '来源：由图片和 PDF 识别。“已核对”表示大小写、金额加税额与价税合计互相吻合；黄色的请对照原件')
+        self.origin(sheet, '来源：由图片和 PDF 识别。“已核对”表示大小写、金额加税额与价税合计互相吻合（日文单据：小計加消費税与合計吻合）；黄色的请对照原件')
         self.source = str(sheet.Name)
         count = Counter(one.state for one in listed)
         good = [one for one in listed if one.state == CHECKED]
         bad = [one for one in listed if one.state != CHECKED]
-        total = lambda some: f'{sum(one.total or 0 for one in some) / 100:,.2f}'
+        sums = []
+        for money in dict.fromkeys(one.currency for one in good or listed):  # yen and yuan are never added up
+            some = [one for one in good if one.currency == money]
+            sums.append(f'{sum(o.total or 0 for o in some) / 100:,.2f} (net {sum(o.net or 0 for o in some) / 100:,.2f}, tax {sum(o.tax or 0 for o in some) / 100:,.2f})' + (f' {money}' if japanese else ''))
         return (f'{len(listed)} invoices from {len(paths)} files are on the new sheet "{sheet.Name}" of "{book.Name}": '
-                + ', '.join(f'{k} {n}' for k, n in count.items()) + f'. The checked ones come to {total(good)} (net {sum(o.net or 0 for o in good) / 100:,.2f}, tax {sum(o.tax or 0 for o in good) / 100:,.2f})'
+                + ', '.join(f'{k} {n}' for k, n in count.items()) + f'. The checked ones come to {" and ".join(sums)}'
                 + (f'. Tell the user to compare these with the originals, their figures are NOT certain and not in that sum:\n'
                    + '\n'.join(f'- {o.file}{f" page {o.page}" if o.page > 1 else ""}: {o.state}, {"；".join(o.why)}' for o in bad[:30]) + (f'\n... {len(bad) - 30} more, see the sheet' if len(bad) > 30 else '') if bad else ''))
 

@@ -11,6 +11,7 @@ from com import OfficeError
 _TABLE = 'book sheet range table '  # which table a step works on
 _WHERE = 'where match any '
 _NEW = 'to new_sheet '  # where the result goes
+_MAILS = 'folder files file path from subject text contains after before unread has_attachments '
 _FILES = 'files from file folder path name match type ext kind after before deep '
 
 STEPS = {
@@ -105,6 +106,17 @@ STEPS = {
         'open': 'path file files folder',
         'delete': _FILES,
         'undo': 'step'},
+    'mail': {
+        'look': '',
+        'list': _MAILS + 'limit',
+        'read': _MAILS + 'mail mails start limit',
+        'save': _MAILS + 'mail mails to match type name limit',
+        'table': _MAILS + 'mail mails what fields columns sheet to limit',
+        'reply': 'mail file path text body to cc subject all attach attachments show save_as',
+        'forward': 'mail file path text body to cc subject attach attachments show save_as',
+        'new': 'to cc subject text body attach attachments show save_as',
+        'edit': 'draft mail to cc subject text attach attachments',
+        'send': 'draft mail'},
     'grab': {'': 'what window into to sheet table contains start'},
     'flow': {'save': 'name text', 'run': 'name text files file path', 'list': '', 'show': 'name text', 'delete': 'name text'}}
 _FREE = {'verb', 'op', 'action', 'do', 'steps', 'reason', 'note', 'why'}  # the name of the step, and words that ask for nothing

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 
+import byname
 import com
 from com import OfficeError
 import linking
@@ -205,7 +206,7 @@ class Flows:
             if at is not None:
                 del self.record[at]
             return
-        if op in LOOKING or args.get('preview'):
+        if op in LOOKING and not (verb == 'mail' and op in ('list', 'find')) or args.get('preview'):
             return
         after = self.now()
         touched = set()
@@ -218,6 +219,13 @@ class Flows:
                     touched.add(self.same.setdefault(new, len(self.same) + 1))
         self.record.append({'verb': verb, 'args': json.loads(json.dumps({**args, 'op': op} if op else args, ensure_ascii=False, default=str)), 'request': self.work.words(), 'touched': touched,
                             'before': before[verb] if verb in before else '', 'after': after.get(verb, ''), 'made': sorted(n for b, n in after['sheets'] - before['sheets'] if b.lower() == after['excel'].lower()) if op != 'save' else [], 'told': told[:200]})
+        del self.record[:-MOST_RECORD]
+
+    def desk(self, step, request):
+        """Remember a step on the desktop."""
+        if self.running:
+            return
+        self.record.append({'verb': 'desk', 'args': step, 'request': request, 'touched': set(), 'before': '', 'after': '', 'made': [], 'told': ''})
         del self.record[:-MOST_RECORD]
 
     def _part(self):
@@ -249,6 +257,8 @@ class Flows:
     def line(step):
         import work
         args = step['args']
+        if step['verb'] == 'desk':
+            return byname.says(args)
         what = work.doing(step['verb'], args) or f'{step["verb"]} {args.get("op", "")}'
         about = next((str(args[k]) for k in ('path', 'to', 'new_sheet', 'title', 'folder', 'name') if isinstance(args.get(k), str) and args[k]), '')
         return what + (f' {Path(about).name[:30]}' if about and Path(about).name[:18] not in what else '')
@@ -287,6 +297,13 @@ class Flows:
             raise OfficeError(f'刚才的工作有 {len(part)} 步，流程最多 {MOST_STEPS} 步')
         if not name:
             name = next((Path(str(s['args'].get('path'))).stem for s in reversed(part) if s['args'].get('op') == 'save' and s['args'].get('path')), '') or f'流程{len(self.store.all()) + 1}'
+        gap = next((s['args']['what'] for s in part if s['verb'] == 'desk' and s['args']['op'] == 'gap'), None)
+        if gap:
+            raise OfficeError(f'刚才的操作里有一步是{gap}，下次没法照样重做，所以没有存。能用按钮或菜单做的话，换那种做法再存')
+        desk = byname.tidied([s['args'] for s in part if s['verb'] == 'desk'])
+        part = [s for s in part if s['verb'] != 'desk' or any(s['args'] is d for d in desk)]
+        if any(s['verb'] == 'mail' and re.search(r'\d', str(s['args'].get('mail') or s['args'].get('mails') or s['args'].get('draft') or '')) for s in part):
+            raise OfficeError('刚才的操作选了列表里的第几封邮件，下次那个位置是别的邮件，所以没有存。改用条件来选（发件人、主题、日期），再做一遍就能存')
         if part[0]['verb'] == 'files' and any(s['args'].get('op') == 'delete' for s in part):
             raise OfficeError('会删除文件的工作不能存成流程')
         steps, opened = [], set()
