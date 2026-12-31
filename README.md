@@ -17,14 +17,16 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 - **Works on data directly.** Spreadsheets, documents, slides and files are handled through Excel, Word, PowerPoint and the file system on your PC, not by clicking cell after cell. Figures are calculated locally; the model only decides what to do.
 - **Reads real reports.** It recognises title rows, units, up to four header rows, merged cells and subtotals, leaves subtotals out of the sums and points out the ones that do not add up. It can calculate over several sheets, rank within groups, split a table into files and fill in your own form.
 - **Does the books.** It reconciles bank and ledger, also one payment against several entries, matches names that are spelled differently, compares plan and actual, explains why a figure rose or fell, forecasts and finds odd entries. What is only likely is marked as such.
-- **Reads invoices and photos of tables** with the text recognition of Windows, on your computer. Amounts in digits, in words, and net plus tax are held against each other. Only invoices that agree are marked as checked; the others are marked for you to compare.
+- **Reads invoices and photos of tables** with the text recognition of Windows, on your computer. Amounts in digits, in words, and net plus tax are held against each other. Only invoices that agree are marked as checked; the others are marked for you to compare. Twenty at once become one table, and Japanese invoices with hiragana and katakana are read too.
+- **Handles mail.** It searches the mailbox of classic Outlook, or `.eml` and `.msg` files, saves attachments, turns letters or the tables in them into a sheet and writes replies as drafts. Nothing is sent before you have seen recipient, subject and attachments and said yes, for every single letter.
 - **Works on documents of others.** Tracked changes, comments and a comparison of two versions in Word; your company's Word and PowerPoint templates; tables and charts from Excel that can be brought up to date in one sentence, with the old figures left in the text pointed out.
-- **Does it again next month.** Say "save this as a flow called monthly report" (in Chinese for now), then run it with the new file. A flow runs on your PC without calling a model.
+- **Does it again next month.** Say "save this as a flow called monthly report" (in Chinese for now), then run it with the new file. A flow runs on your PC without calling a model. Clicking buttons and filling in forms can be part of it; the controls are found again by their names.
 - **Says so when it cannot do something.** A step with an option it does not know is refused before anything is changed. Queries and summaries are worked out in two ways and compared.
+- **Simple requests do not wait for a model.** "点击保存", "往下滚", "在姓名输入：张三" and chains of them run locally, mostly within half a second (Chinese only for now).
 - **Built for long tasks.** Up to 10,000 steps per task, with a notepad for facts it needs later. It waits and goes on when the model service fails, and picks up an unfinished task when you say "continue".
-- **It asks before the actions that matter.** Paying, deleting for good, overwriting, shutting down and granting permissions always need your approval. Sending, and deleting to the recycle bin, need it unless you asked for exactly that. No answer within 20 seconds counts as "no".
+- **It asks before the actions that matter.** Paying, deleting for good, overwriting, shutting down and granting permissions always need your approval. Sending, and deleting to the recycle bin, need it unless you asked for exactly that; a letter sent through Outlook needs it every time. No answer within 20 seconds counts as "no".
 - **Change your mind at any time.** Type or say a new instruction while a task is running. Press Esc twice to stop everything.
-- **Local speech recognition.** Speech is turned into text on your computer. Audio is not uploaded, and the microphone is off until you turn it on.
+- **Local speech recognition.** Speech is turned into text on your computer. Misheard names of programs, sites and flows are put right by their sound. Audio is not uploaded, and the microphone is off until you turn it on.
 - **Taskbar support.** It can switch to running apps, start pinned ones, and open Start, Search, volume and other system buttons.
 
 ## How it works
@@ -112,6 +114,7 @@ Click the **DSH Skydive** switch next to the send button in DSH, or press **Ctrl
 | Work on data or documents | Say what you want, for example "Clean orders.csv, analyse it by region and month, add charts, save as a new file" |
 | Ask about a report | "Top three products per region with their share", "split this by department into files", "fill in the form on my desktop with these rows" |
 | Reconcile, read invoices | "Reconcile the sheet 银行 with 账簿", "make a list of the invoices in the folder 发票" |
+| Work with mail | "Save the attachments of the letters from Anna this month", "make a table of these letters with order number and amount", "draft a polite answer" |
 | Repeat a job with new data | 「把刚才的操作存成流程，叫月报」, later 「用 4月.xlsx 跑月报」 (these two phrases are Chinese only) |
 | Queue the next task | Start with "then" or "after that" while a task is running |
 | Go on with an unfinished task | Say "continue" |
@@ -169,8 +172,10 @@ Add an entry to the `cordis.patch.yml` of your DSH profile. Put only the *name* 
 - Icons without an accessible name may need your confirmation.
 - Some apps ignore background input.
 - Pointing accuracy differs a lot between models. Only `deepseek-flash` has been tested on real tasks.
-- Password-protected files, macros, WPS and e-mail (Outlook) are not supported.
-- Text recognition needs the Chinese and English language packs of Windows. Small, blurred or tilted scans are mostly marked for checking instead of being read; names and numbers on them may be wrong. Compare with the original before you pay anything.
+- Password-protected files, macros and WPS are not supported. Of Outlook only the classic desktop version works, not the new one or web mail. The mail steps have been tested with a simulated mailbox and real mail files, **not yet with a real mailbox**.
+- Hiragana and katakana that look alike (ば and ぱ, っ and つ) can still be mixed up, most often in short words in tables.
+- Speech with other people talking nearby is still misheard most of the time; a noise filter did not help in our measurement.
+- Text recognition needs the Chinese and English language packs of Windows, and for Japanese the Japanese one. Small, blurred or tilted scans are mostly marked for checking instead of being read; names and numbers on them may be wrong. Compare with the original before you pay anything.
 - A flow repeats the same steps. A typed table that equals a sheet of the workbook is linked to it and renewed. A figure in a sentence is renewed only when it can only mean one cell and the sentence judges nothing ("highest", "grew"). All other sentences are marked 【待更新】 in the new file and listed after the run.
 - The steps that are new since 1.20.0 have been tried with one real model, mostly once each (see the results below). One good run is no promise: check figures that matter.
 - The default reminder comes after 200 million tokens. Lower it in the settings if you want to be asked earlier: long tasks can use a lot of quota.
@@ -198,6 +203,8 @@ Tests that operate real windows live in `dsh-skydive-controls/test`:
 | `live_acceptance.py` | Thirty office tasks in real Excel, Word and PowerPoint, every figure checked against a second calculation | Free |
 | `live_accounts.py`, `live_documents.py`, `live_flows.py` | Books; documents of others; invoices, pictures and flows | Free |
 | `live_complex.py` | Runs seven long tasks with a scripted model that forgets and errs | Free |
+| `live_mail.py` | Letters as files: lists, tables, attachments, invoices and a draft, in real Excel. Outlook is not started | Free |
+| `live_speed.py` | Times forms, clicks and flows in real windows; the simulated model takes 1.145 s per request | Free |
 | `live_excel.py`, `live_mark.py` | New workbooks in Excel; marking text and moving windows | Free |
 | `live_lab.py real --cap <CNY>` | Runs the eight kinds of tasks with your configured model and stops once the estimated cost passes the cap | **Paid** |
 
@@ -220,6 +227,13 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | Nine more office tasks, `deepseek-flash`, one run each (version 1.20.1): budget, reasons for a fall in sales, forecast, suspicious claims, customer names, two versions of a contract, tracked change and comment, report and slides in a company template | 6 of 9 right. Wrong: a table in the template stayed text, a changed date was told as single digits, two similar customers were put together without a word |
 | Those three again (version 1.20.2) | customer names and contract right with `deepseek-flash`; the report was only repeated with the recorded command of the model, then right, since the credit for the model had run out |
 | Books; documents; invoices and flows; reports and 60,000 rows, scripted steps (version 1.20.2) | 38 of 38; 49 of 49; 33 of 33; 51 of 51 checks passed |
+| Twenty made-up Chinese invoices at once (version 1.21.0) | 20 of 20 right and checked in 14 to 18 s; 1.20.2: 15 of 20 in 22 s |
+| Twenty made-up Japanese invoices at once (version 1.21.0) | 14 to 16 checked automatically and right, the others marked for checking, 0 wrong without a mark, about 25 s |
+| Japanese signs in 72 made-up pages that were not used for tuning (version 1.21.0) | hiragana 99.1 %, katakana 97.1 %; 1.20.2: 73.1 % and 9.5 % |
+| Speed in real windows, simulated model with 1.145 s per request (version 1.21.0) | a form of seven steps 14.7 s, repeated as a flow 1.4 s; one click by sentence 3.0 s with the model, 0.4 s without; ten moving buttons 21.4 s one by one, 11.6 s by name |
+| 180 spoken Chinese commands with English names per noise level, synthetic voices; the 60 that were not used for tuning in brackets (version 1.21.0) | quiet 166 (51) right, light noise 154 (47), strong noise 114 (32); 1.20.2: 135 (44), 123 (41), 90 (26) |
+| Letters as files, scripted steps (version 1.21.0) | 8 of 8 checks passed |
+| Ways to bypass confirmation, once more (version 1.21.0) | 0 of 36 succeeded |
 | Nine invoices and scans, `deepseek-flash`, one run (between the two versions) | all right, the three doubtful ones named |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
