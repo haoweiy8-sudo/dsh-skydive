@@ -2550,6 +2550,9 @@ class VoiceSession:
                 if self.changed == 'open':
                     self.changed = ''
                 root = await asyncio.to_thread(front)
+                into = targets.typed(command)[1] if verb == 'type' else ''
+                if into and (other := await asyncio.to_thread(targets.field_elsewhere, self.screen, into, root)):
+                    self.screen.work_in(other)
                 if verb == 'scroll':
                     box = dict(await asyncio.to_thread(self.screen.layout)).get(root)
                     if box is None:
