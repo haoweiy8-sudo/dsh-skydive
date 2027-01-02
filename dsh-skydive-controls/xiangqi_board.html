@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Skydive 象棋</title>
+<style>
+  :root { --cell: min(calc((100vh - 110px) / 10), calc((100vw - 24px) / 9)); }
+  html, body { margin: 0; height: 100%; background: #f3efe6; color: #2b2118; font: 16px "Microsoft YaHei UI", "Yu Gothic UI", sans-serif; overflow: hidden; user-select: none; }
+  header { height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+  #state { font-weight: 600; flex: 1; }
+  button { font: inherit; padding: 5px 14px; border: 1px solid #a58a62; border-radius: 6px; background: #fff; cursor: pointer; }
+  #board { position: relative; margin: 0 auto; width: calc(var(--cell) * 9); height: calc(var(--cell) * 10); background: #e9c88f; border-radius: 6px; }
+  #board svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .man { position: absolute; width: calc(var(--cell) * .86); height: calc(var(--cell) * .86); margin: calc(var(--cell) * .07); box-sizing: border-box; border-radius: 50%;
+         background: #fbf0d8; border: 2px solid #7a5526; display: flex; align-items: center; justify-content: center; font: 700 calc(var(--cell) * .5)/1 KaiTi, "Yu Mincho", serif; cursor: pointer; }
+  .red { color: #c0211a; border-color: #c0211a; } .black { color: #1a1a1a; border-color: #333; }
+  .picked { box-shadow: 0 0 0 3px #2a7de1; }
+  .from, .to { position: absolute; width: var(--cell); height: var(--cell); box-sizing: border-box; pointer-events: none; }
+  .from::after, .to::after { content: ""; position: absolute; inset: 1px; border: 2px dashed #2a7de1; border-radius: 6px; opacity: .55; }
+  footer { height: 40px; line-height: 40px; text-align: center; color: #75634a; font-size: 14px; }
+</style>
+</head>
+<body>
+<header><span id="state" role="status"></span><button id="undo">悔棋</button><button id="again">重新开始</button></header>
+<div id="board" role="application" aria-label="象棋棋盘"></div>
+<footer>点一下棋子，再点要去的位置。两边都在这个窗口里走。</footer>
+<script>
+  const START = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR';
+  const NAMES = { K: '帅', A: '仕', B: '相', N: '马', R: '车', C: '炮', P: '兵', k: '将', a: '士', b: '象', n: '马', r: '车', c: '炮', p: '卒' };
+  const $ = id => document.getElementById(id);
+  const isRed = p => p !== '.' && p === p.toUpperCase();
+  const turned = location.hash === '#black';  // the user plays black and sits below
+  let board, red, picked, past, over, last;
+
+  // Rules. The same ones are in xiangqi.py; test/xiangqi_board.test.js compares both.
+  function reach(b, side) {
+    const out = [], ok = (r, c) => r >= 0 && r < 10 && c >= 0 && c < 9, at = (r, c) => b[r * 9 + c];
+    for (let p = 0; p < 90; p++) {
+      const man = b[p];
+      if (man === '.' || isRed(man) !== side) continue;
+      const r = Math.floor(p / 9), c = p % 9, kind = man.toUpperCase();
+      const go = (y, x) => { if (ok(y, x) && (at(y, x) === '.' || isRed(at(y, x)) !== side)) out.push([p, y * 9 + x]); };
+      const palace = (y, x) => x >= 3 && x <= 5 && (side ? y >= 7 : y <= 2);
+      if (kind === 'R' || kind === 'C') for (const [dy, dx] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+        let jumped = false;
+        for (let y = r + dy, x = c + dx; ok(y, x); y += dy, x += dx) {
+          const there = at(y, x);
+          if (!jumped) { if (there === '.') { out.push([p, y * 9 + x]); continue; } if (kind === 'R') { go(y, x); break; } jumped = true; }
+          else if (there !== '.') { go(y, x); break; }
+        }
+      }
+      if (kind === 'N') for (const [dy, dx] of [[-2, -1], [-2, 1], [2, -1], [2, 1], [-1, -2], [1, -2], [-1, 2], [1, 2]]) {
+        const y = r + (Math.abs(dy) === 2 ? dy / 2 : 0), x = c + (Math.abs(dx) === 2 ? dx / 2 : 0);
+        if (ok(y, x) && at(y, x) === '.') go(r + dy, c + dx);
+      }
+      if (kind === 'B') for (const dy of [-2, 2]) for (const dx of [-2, 2]) if (ok(r + dy, c + dx) && (side ? r + dy >= 5 : r + dy <= 4) && at(r + dy / 2, c + dx / 2) === '.') go(r + dy, c + dx);
+      if (kind === 'A') for (const dy of [-1, 1]) for (const dx of [-1, 1]) if (palace(r + dy, c + dx)) go(r + dy, c + dx);
+      if (kind === 'K') {
+        for (const [dy, dx] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) if (palace(r + dy, c + dx)) go(r + dy, c + dx);
+        for (let y = r + (side ? -1 : 1); ok(y, c); y += side ? -1 : 1) if (at(y, c) !== '.') { if (at(y, c) === (side ? 'k' : 'K')) out.push([p, y * 9 + c]); break; }
+      }
+      if (kind === 'P') { const f = side ? -1 : 1; go(r + f, c); if (side ? r <= 4 : r >= 5) { go(r, c - 1); go(r, c + 1); } }
+    }
+    return out;
+  }
+  const after = (b, [f, t]) => { const n = [...b]; n[t] = n[f]; n[f] = '.'; return n; };
+  const checked = (b, side) => { const k = b.indexOf(side ? 'K' : 'k'); return k < 0 || reach(b, !side).some(([, t]) => t === k); };
+  const legal = (b, side) => reach(b, side).filter(m => !checked(after(b, m), side));
+
+  function lines() {
+    const L = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    let s = '';
+    for (let r = 0; r < 10; r++) s += L(.5, r + .5, 8.5, r + .5);
+    for (let c = 0; c < 9; c++) s += c % 8 ? L(c + .5, .5, c + .5, 4.5) + L(c + .5, 5.5, c + .5, 9.5) : L(c + .5, .5, c + .5, 9.5);
+    for (const y of [.5, 7.5]) s += L(3.5, y, 5.5, y + 2) + L(5.5, y, 3.5, y + 2);
+    return `<svg viewBox="0 0 9 10"><g stroke="#6b4a1f" stroke-width=".025">${s}</g><g fill="#8a6a3a" font-size=".48" font-family="KaiTi,serif" text-anchor="middle"><text x="2.5" y="5.17">楚 河</text><text x="6.5" y="5.17">汉 界</text></g></svg>`;
+  }
+  function draw() {
+    $('board').innerHTML = lines();
+    const put = (cls, at, text = '') => { const p = turned ? 89 - at : at, e = document.createElement('div'); e.className = cls; e.textContent = text; e.style.left = `calc(var(--cell) * ${p % 9})`; e.style.top = `calc(var(--cell) * ${Math.floor(p / 9)})`; $('board').append(e); };
+    if (last) { put('from', last[0]); put('to', last[1]); }
+    board.forEach((m, p) => { if (m !== '.') put(`man ${isRed(m) ? 'red' : 'black'}${p === picked ? ' picked' : ''}`, p, NAMES[m]); });
+    $('state').textContent = over || `轮到${red ? '红方' : '黑方'}${checked(board, red) ? '，将军！' : ''}`;
+    document.documentElement.dataset.position = board.join('') + (red ? 'r' : 'b');
+    if (window.report) window.report();
+  }
+  function move(m) {
+    past.push([board, red, last]); board = after(board, m); red = !red; last = m; picked = null;
+    if (!legal(board, red).length) over = `${red ? '黑方' : '红方'}获胜`;
+    else if (past.length >= 120 && past.slice(-120).every(([b]) => b.filter(x => x !== '.').length === board.filter(x => x !== '.').length)) over = '平局（60 回合没有吃子）';
+    draw();
+  }
+  $('board').addEventListener('click', ev => {
+    if (over) return;
+    const box = $('board').getBoundingClientRect(), c = Math.floor((ev.clientX - box.left) / box.width * 9), r = Math.floor((ev.clientY - box.top) / box.height * 10), p = turned ? 89 - r * 9 - c : r * 9 + c;
+    if (c < 0 || c > 8 || r < 0 || r > 9) return;
+    if (board[p] !== '.' && isRed(board[p]) === red) { picked = picked === p ? null : p; return draw(); }
+    if (picked !== null && legal(board, red).some(([f, t]) => f === picked && t === p)) return move([picked, p]);
+    picked = null; draw();
+  });
+  function again() { board = START.split('/').flatMap(row => [...row].flatMap(c => /\d/.test(c) ? Array(+c).fill('.') : [c])); red = true; picked = last = null; past = []; over = ''; draw(); }
+  // Takes back one move of each side, so that the same player is to move again.
+  $('undo').onclick = () => { for (let n = over && past.length % 2 ? 1 : 2; n && past.length; n--) [board, red, last] = past.pop(); over = ''; picked = null; draw(); };
+  $('again').onclick = again;
+  again();
+</script>
+</body>
+</html>

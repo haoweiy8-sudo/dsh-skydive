@@ -59,6 +59,8 @@ def doing(verb, args, name=''):
         return f'{how.get(str(args.get("action") or "").lower(), "调整")} {text or "窗口"}'
     if verb == 'wait_for':
         return f'等「{text}」出现'
+    if verb == 'game':
+        return '下象棋'
     if verb in work.VERBS:
         return work.doing(verb, args)
     return {'scroll': '滚动页面', 'drag': '拖动', 'stroke': '画线', 'circle': '画圈', 'ellipse': '画圈', 'wait': '等一下',
