@@ -9,7 +9,12 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 > [!WARNING]
 > This is experimental software that controls your computer and sends screenshots to the model you select. It can make mistakes. Watch it while it works, and keep sensitive windows closed.
 
+> [!NOTE]
+> **Development version 1.22.0-dev.1, not a release.** It adds Chinese chess (xiangqi) against you, played on your PC without a model. Tested on one PC against a scripted opponent only. For everyday use take 1.21.1 from the [`main`](https://github.com/haoweiy8-sudo/dsh-skydive/tree/main) branch.
+
 ## Highlights
+
+- **Plays Chinese chess with you (development version).** Say "陪我下象棋". It reads the board from the window, checks every move against the rules and answers in about one and a half seconds, all on your PC. It refuses windows that look like ranked or online matches.
 
 - **Bring your own model.** Use the DeepSeek account you are signed in to in DSH, any other vision model DSH already knows, or any OpenAI-compatible endpoint. Switch in the settings window.
 - **Your mouse stays yours.** Actions are delivered to the target window in the background, and a separate blue pointer shows where the agent is working.
@@ -204,6 +209,7 @@ Tests that operate real windows live in `dsh-skydive-controls/test`:
 | `live_accounts.py`, `live_documents.py`, `live_flows.py` | Books; documents of others; invoices, pictures and flows | Free |
 | `live_complex.py` | Runs seven long tasks with a scripted model that forgets and errs | Free |
 | `live_mail.py` | Letters as files: lists, tables, attachments, invoices and a draft, in real Excel. Outlook is not started | Free |
+| `live_game.py full` | Plays a whole game of Chinese chess in a real Edge window against a script (development version) | Free |
 | `live_speed.py` | Times forms, clicks and flows in real windows; the simulated model takes 1.145 s per request | Free |
 | `live_excel.py`, `live_mark.py` | New workbooks in Excel; marking text and moving windows | Free |
 | `live_lab.py real --cap <CNY>` | Runs the eight kinds of tasks with your configured model and stops once the estimated cost passes the cap | **Paid** |
@@ -234,6 +240,7 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | 180 spoken Chinese commands with English names per noise level, synthetic voices; the 60 that were not used for tuning in brackets (version 1.21.0) | quiet 166 (51) right, light noise 154 (47), strong noise 114 (32); 1.20.2: 135 (44), 123 (41), 90 (26) |
 | Letters as files, scripted steps (version 1.21.0) | 8 of 8 checks passed |
 | Ways to bypass confirmation, once more (version 1.21.0) | 0 of 36 succeeded |
+| One game of Chinese chess in a real window against a script on the easy level (version 1.22.0-dev.1) | won in 12 rounds, median answer 1.5 s, longest 2.0 s, no model request |
 | Nine invoices and scans, `deepseek-flash`, one run (between the two versions) | all right, the three doubtful ones named |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
