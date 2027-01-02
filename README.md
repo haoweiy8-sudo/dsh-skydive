@@ -10,7 +10,7 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 > This is experimental software that controls your computer and sends screenshots to the model you select. It can make mistakes. Watch it while it works, and keep sensitive windows closed.
 
 > [!NOTE]
-> **Development version 1.22.0-dev.2, not a release.** It adds Chinese chess (xiangqi) against you, played on your PC without a model. Tested on one PC against a scripted opponent only. For everyday use take 1.21.2 from the [`main`](https://github.com/haoweiy8-sudo/dsh-skydive/tree/main) branch.
+> **Development version 1.22.0-dev.3, not a release.** It adds Chinese chess (xiangqi) against you, played on your PC without a model. Tested on one PC against a scripted opponent only. For everyday use take 1.21.3 from the [`main`](https://github.com/haoweiy8-sudo/dsh-skydive/tree/main) branch.
 
 ## Highlights
 
@@ -241,6 +241,7 @@ These tests take over the screen for a few minutes. Close Notepad, Calculator an
 | Letters as files, scripted steps (version 1.21.0) | 8 of 8 checks passed |
 | Ways to bypass confirmation, once more (version 1.21.0) | 0 of 36 succeeded |
 | One game of Chinese chess in a real window against a script on the easy level (version 1.22.0-dev.1) | won in 12 rounds, median answer 1.5 s, longest 2.0 s, no model request |
+| Chinese chess on the normal level from the real bar, one game each against a script (version 1.22.0-dev.3) | median answer 0.9 s, longest 2.0 s; 1.22.0-dev.2: 1.8 s and 2.7 s |
 | Nine invoices and scans, `deepseek-flash`, one run (between the two versions) | all right, the three doubtful ones named |
 | Seven long tasks, scripted model | 7 of 7 passed |
 | New workbooks in Excel; marking and windows | 5 of 5; 14 of 14 passed |
