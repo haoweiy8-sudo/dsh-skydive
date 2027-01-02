@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from guard import risk_of
 from screens import BUTTON, FakeScreen, keypad
 from skydive_agent.actions.parser import parse_action_line
-from targets import (EDIT, Control, TargetError, aim, click_label, model_point, on_screen_keys, plan_press, plan_typing,
+from targets import (EDIT, Control, TargetError, aim, click_label, field_elsewhere, model_point, on_screen_keys, plan_press, plan_typing,
                      same,
                      similar, typed)
 import voice
@@ -153,6 +153,22 @@ class TypingTests(unittest.TestCase):
         screen.reveal = lambda r, name: name == '会议室' and not seen.append(Control('会议室', '', EDIT, 100, 400))
         plan = plan_typing(screen, '三楼', '会议室')
         self.assertEqual((plan.field.name, plan.scrolled), ('会议室', True))
+
+    def test_a_field_beside_the_window_in_front(self):
+        def find(name='主题', hidden=(), **pages):
+            screen = FakeScreen(windows=tuple((k + 1, title) for k, title in enumerate(pages)))
+            inside = {k + 1: [Control(n, '', EDIT, 100, 60 * j) for j, n in enumerate(names)] for k, names in enumerate(pages.values())}
+            screen.controls = lambda root: inside[root]
+            screen.visible = lambda: [title for title in pages if title not in hidden]
+            return field_elsewhere(screen, name, 1)
+        self.assertEqual(find(歌词=[], 登记=['主题', '会议室']), 2)
+        self.assertEqual(find(表格=['主题'], 登记=['主题']), 0, 'the window in front has it')
+        self.assertEqual(find(歌词=[], 登记=['主题'], 邮件=['主题']), 0, 'two windows')
+        self.assertEqual(find(歌词=[], 登记=['主题', '主题']), 0, 'two fields')
+        self.assertEqual(find(歌词=[], 登记=['主题说明']), 0, 'only a longer name')
+        self.assertEqual(find(歌词=[], 登记=['主题'], hidden=('登记',)), 0, 'covered by other windows')
+        self.assertEqual(find(歌词=[], 登记=['主题'], 主题讨论=[]), 0, 'a window may be meant by its title')
+
     def test_single_key_presses_on_a_keypad(self):
         screen = FakeScreen(keypad(), keypad=True, root=1)
         self.assertEqual([k.name for k in plan_press(screen, ['enter']).keys], ['等号'])

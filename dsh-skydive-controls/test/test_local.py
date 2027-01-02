@@ -87,6 +87,27 @@ class LocalTests(_Runtime):
         self.assertEqual(self.pressed(), [])
         self.assertEqual(len(self.asked), 1)
 
+    def beside(self, **pages):
+        """Windows by title, front to back, each with its own controls."""
+        self.screen.open = [(k + 1, title) for k, title in enumerate(pages)]
+        inside = {k + 1: items for k, items in enumerate(pages.values())}
+        self.screen.controls = lambda root: list(inside.get(root, ()))
+        self.screen.items = [item for items in inside.values() for item in items]
+        self.screen.root_at = lambda x, y: next((r for r, items in inside.items() if any((i.x, i.y) == (x, y) for i in items)), 1)
+
+    def typed_into(self):
+        return [(self.screen.root, c.args[0].args['text']) for c in self.deliver.call_args_list if c.args[0].verb == 'type']
+
+    async def test_a_field_is_found_beside_a_small_window_in_front(self):
+        self.beside(歌词=[Control('关闭', '', BUTTON, 900, 500)], 登记表=[Control('主题', '', EDIT, 100, 300)])
+        await self.say('在 主题 里输入：周会', 'done "好"\n')
+        self.assertEqual((self.asked, self.typed_into()), ([], [(2, '周会')]))
+
+    async def test_a_field_in_two_other_windows_is_not_guessed(self):
+        self.beside(歌词=[], 登记表=[Control('主题', '', EDIT, 100, 300)], 邮件=[Control('主题', '', EDIT, 100, 400)])
+        await self.say('在 主题 里输入：周会', 'done "两个"\n')
+        self.assertEqual((len(self.asked), self.typed_into()), (1, []))
+
     async def test_a_risky_button_still_asks(self):
         self.risk.return_value = ('pay', '付款')
         self.session.ask = Mock(side_effect=asyncio.CancelledError)
