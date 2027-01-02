@@ -63,7 +63,7 @@ class SpeedTests(_Runtime):
             self.assertIsNone(self.session.facts)
 
     async def test_pause_counts_from_the_last_action_not_from_the_model_reply(self):
-        self.session.settings = SLOW
+        self.session.settings = Settings(actionSpeed='deliberate', yieldToUser=False)
         self.session.working.set()
 
         async def turn():
@@ -72,7 +72,8 @@ class SpeedTests(_Runtime):
             return time.monotonic() - start
         self.assertLess(await turn(), .06)
         self.session.acted_at = time.monotonic()
-        self.assertGreater(await turn(), .09)
+        self.assertGreater(await turn(), .45)
+        self.assertLess(Settings().pace, .05, 'the default hardly waits')
 
     async def act(self, text='click 10 10 "确定"', frame=None):
         from skydive_agent.actions.parser import parse_action_line
