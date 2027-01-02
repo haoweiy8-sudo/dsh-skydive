@@ -2,6 +2,7 @@
 import asyncio
 import random
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -85,6 +86,17 @@ class Table:
             self.picked = None
 
 
+async def until(test, playing, seconds=20):
+    """Wait for something in a game. A game that has broken off, or hangs, ends the test and not the other way round."""
+    end = asyncio.get_running_loop().time() + seconds
+    while not test():
+        if playing.done():
+            raise AssertionError(f'the game is over: {playing.result()}')
+        if asyncio.get_running_loop().time() > end:
+            raise AssertionError('not in time')
+        await asyncio.sleep(.02)
+
+
 def start(table, level='easy', mine=None, **more):
     eye, board, move = boardeye.learn(table.picture())
     said = []
@@ -132,6 +144,20 @@ class Eye(unittest.TestCase):
         board = xiangqi.after(xiangqi.parse(xiangqi.START), (64, 67))
         _, seen, move = boardeye.learn(paint(board))
         self.assertEqual((seen, move), (board, (64, 67)))
+
+    def test_only_points_that_changed_are_read_again_with_the_same_result(self):
+        board, side, rng = xiangqi.parse(xiangqi.START), RED, random.Random(4)
+        eye, *_ = boardeye.learn(paint(board))
+        for n in range(12):
+            board, side = xiangqi.after(board, rng.choice(xiangqi.legal(board, side))), xiangqi.other(side)
+            picture = paint(board, cover=(150, 150, 260, 260) if n == 6 else None)  # something lies over it for a moment
+            fresh = eye.moved_to(eye.grid)
+            with patch.object(boardeye, '_fullness', wraps=boardeye._fullness) as looked:
+                seen = eye.position(picture)
+            self.assertEqual((seen, list(eye.sure)), (fresh.position(picture), list(fresh.sure)))
+            self.assertLess(looked.call_count, 30)
+            if n != 6:
+                self.assertEqual(seen, board)
 
     def test_no_board(self):
         empty = Image.new('RGB', (600, 600), 'white')
@@ -192,26 +218,77 @@ class Play(unittest.IsolatedAsyncioTestCase):
         table.reply = lambda board, side: xiangqi.legal(board, side)[0]
         game = start(table, mine=RED)
         playing = asyncio.create_task(game.play())
-        while len(game.times) < 3:
-            await asyncio.sleep(.02)
+        await until(lambda: not (len(game.times) < 3), playing)
         game.hear('我认输')
         await asyncio.wait_for(playing, 10)
         self.assertGreaterEqual(len(table.past), 7)
+
+    async def test_a_piece_that_is_still_being_dragged_is_not_a_move(self):
+        table, holding = Table(), [True]
+        game = start(table, held=lambda: holding[0])
+        playing = asyncio.create_task(game.play())
+        table.move((64, 65))  # the piece rests here for a moment, with the button down
+        with patch.object(gameplay, 'STRANGE_S', .3):
+            await asyncio.sleep(.6)
+        self.assertEqual((len(game.history), table.presses, game.said), (1, [], []))
+        del table.past[1:]
+        table.move((64, 67))
+        holding[0] = False
+        await until(lambda: game.times, playing)
+        self.assertEqual(game.history[1][2], (64, 67))
+        game.hear('不下了')
+        await asyncio.wait_for(playing, 10)
+
+    async def test_a_piece_let_go_while_the_board_is_being_read(self):
+        table, holding = Table(), [True]
+        game = start(table, held=lambda: holding[0])
+        real = game._read
+
+        def read(picture):  # takes a while, and the user goes on and drops the piece elsewhere meanwhile
+            seen = real(picture)
+            if holding[0] and len(table.past) == 2:
+                time.sleep(.1)
+                del table.past[1:]
+                table.move((64, 67))
+                holding[0] = False
+            return seen
+        game._read = read
+        playing = asyncio.create_task(game.play())
+        table.move((64, 65))
+        await until(lambda: game.times, playing)
+        self.assertEqual(game.history[1][2], (64, 67))
+        game.hear('不下了')
+        await asyncio.wait_for(playing, 10)
+
+    async def test_another_move_instead_of_the_one_it_has_seen(self):
+        table = Table()
+        game = start(table)
+        choose = game.player.choose
+
+        def think(*args):
+            if len(table.past) == 2 and table.past[1][0] == xiangqi.after(table.past[0][0], (64, 65)):
+                del table.past[1:]  # taken back and played differently while it thinks
+                table.move((64, 67))
+            return choose(*args)
+        game.player.choose = think
+        playing = asyncio.create_task(game.play())
+        table.move((64, 65))
+        await until(lambda: game.times, playing)
+        self.assertEqual((game.history[1][2], game.board), ((64, 67), table.board))
+        game.hear('不下了')
+        await asyncio.wait_for(playing, 10)
 
     async def test_taking_a_move_back(self):
         table = Table()
         game = start(table)
         playing = asyncio.create_task(game.play())
         table.move((64, 67))
-        while len(game.history) < 3:
-            await asyncio.sleep(.02)
+        await until(lambda: not (len(game.history) < 3), playing)
         del table.past[1:]
-        while len(game.history) > 1:
-            await asyncio.sleep(.02)
+        await until(lambda: not (len(game.history) > 1), playing)
         self.assertEqual(game.side, RED)
         table.move((54, 45))
-        while len(game.history) < 3:
-            await asyncio.sleep(.02)
+        await until(lambda: not (len(game.history) < 3), playing)
         game.hear('不玩了')
         await asyncio.wait_for(playing, 10)
         self.assertEqual(game.board, table.board)
@@ -225,8 +302,7 @@ class Play(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(table.presses, [])
         self.assertTrue(any('挡住' in text for text in game.said))
         table.blocked = False
-        while not game.times:
-            await asyncio.sleep(.02)
+        await until(lambda: game.times, playing)
         game.hear('不下了')
         await asyncio.wait_for(playing, 10)
 
@@ -241,8 +317,7 @@ class Play(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(table.presses, [])
             table.cover = None
             table.move((64, 67))
-            while len(game.times) < 1:
-                await asyncio.sleep(.02)
+            await until(lambda: not (len(game.times) < 1), playing)
             game.hear('不下了')
             await asyncio.wait_for(playing, 10)
 
@@ -253,8 +328,7 @@ class Play(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.5)
         table.look = {'cell': 66, 'at': (110, 90), 'size': (780, 800)}
         table.move((64, 67))
-        while len(game.times) < 1:
-            await asyncio.sleep(.02)
+        await until(lambda: not (len(game.times) < 1), playing)
         game.hear('不下了')
         await asyncio.wait_for(playing, 10)
         self.assertEqual(game.board, table.board)

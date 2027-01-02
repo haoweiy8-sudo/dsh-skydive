@@ -236,10 +236,11 @@ def events(lab):
             live_lab.user32.SetWindowPos(box, -1, 1250, 700, 300, 200, 0x0010)
             before, said = len(game.times), len(SAID)
             table.move(rng.choice(xiangqi.legal(table.board, table.side)))
+            placed = len(table.seen)
             live_lab.user32.SetWindowPos(box, -1, 190, 10, 930, 1000, 0x0010)  # while Skydive thinks
             until(lambda: any('挡住' in t for _, t in SAID[said:]), 6, 'it says that the board is covered')
             time.sleep(3)
-            check('轮到它时被挡住：不点，也说明', process.poll() is None and len(game.times) == before and game.side == game.mine, SAID[-1][1])
+            check('轮到它时被挡住：不点，也说明', process.poll() is None and len(game.times) == before and len(table.seen) == placed, SAID[-1][1])  # it may not even have seen the move: a browser that is covered stops painting
         finally:
             process.terminate()
         until(lambda: len(game.times) > before, 10, 'after uncovering')
