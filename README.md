@@ -10,7 +10,7 @@ DSH Skydive is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/de
 > This is experimental software that controls your computer and sends screenshots to the model you select. It can make mistakes. Watch it while it works, and keep sensitive windows closed.
 
 > [!NOTE]
-> **Development version 1.22.0-dev.1, not a release.** It adds Chinese chess (xiangqi) against you, played on your PC without a model. Tested on one PC against a scripted opponent only. For everyday use take 1.21.1 from the [`main`](https://github.com/haoweiy8-sudo/dsh-skydive/tree/main) branch.
+> **Development version 1.22.0-dev.2, not a release.** It adds Chinese chess (xiangqi) against you, played on your PC without a model. Tested on one PC against a scripted opponent only. For everyday use take 1.21.2 from the [`main`](https://github.com/haoweiy8-sudo/dsh-skydive/tree/main) branch.
 
 ## Highlights
 
