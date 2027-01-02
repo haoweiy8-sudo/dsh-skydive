@@ -856,7 +856,7 @@ def background_executor(coord_space, apps=None, agent=None):
                 await do(op, x=x, y=y, label=step['name'])
             elif op == 'type':
                 await asyncio.to_thread(screen.work_in, root)
-                await do('type', text=step['text'], into=step.get('field') or title)
+                await do('type', text=step['text'], into=step.get('field') or '')  # without a field: to the cursor in this window
             elif op == 'keys':
                 await do('hotkey', keys=step['keys'], into=title)
             elif op == 'scroll':

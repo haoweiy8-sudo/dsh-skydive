@@ -841,22 +841,56 @@ def _titles(screen):
     return f'. Windows on the screen: {seen}' if seen else ''
 
 
+def _places(screen, opened):
+    """Windows where a field may be meant by its name alone: the one that is worked in, else those in view."""
+    base = screen.keyboard() or (screen.front() if opened else 0)
+    shown_now = screen.visible()
+    return [base] if base else [root for root, title in screen.windows() if title in shown_now][:4]
+
+
+def _named_fields(screen, name, places, *, whole=False):
+    """([(window, field)], whether a page was scrolled for it). With `whole` only the name on the screen counts, all of it."""
+    def named():
+        return [(root, item) for root in places for item in _unique(name, screen.controls(root))
+                if (item.edit or item.kind == COMBO) and (not whole or norm(item.name) == norm(name))]
+    found = named()
+    if not found and sum(bool(screen.reveal(root, name)) for root in places if screen.is_web(root)) == 1:
+        return named(), True
+    return found, False
+
+
+def _field_over_window(screen, name, opened):
+    """(window, field, scrolled) when `name` is a field although a window title has these words too, else (0, None, False).
+
+    The field "会议室" on the page "会议室预订" is meant by its name. Taken for the window, the text would go into
+    whatever field was filled last.
+    """
+    wanted, windows = norm(name), screen.windows()
+    same_title = [root for root, title in windows if norm(title) == wanted][:1]
+    near = [root for root, title in windows if wanted in norm(title)] if len(wanted) > 1 and not same_title else []
+    if same_title:
+        if ' - ' in wanted:  # "report.xlsx - Excel" is no name of a field, and looking through a big window takes time
+            return 0, None, False
+        found, scrolled = _named_fields(screen, name, same_title, whole=True)
+        return (*found[0], scrolled) if len(found) == 1 else (0, None, False)
+    places = _places(screen, opened) if near else []
+    for group in (places, [root for root in near if root not in places]):
+        found, scrolled = _named_fields(screen, name, group, whole=True)
+        if len(found) > 1:
+            raise TargetError(f'Not typed: {len(found)} text fields are named "{name[:60]}". Click the one you mean, then type '
+                              'without "into"')
+        if found:
+            return (*found[0], scrolled)
+    return 0, None, False
+
 def plan_typing(screen, text, into='', *, opened=False):
     """Choose the window and the way to deliver `text`; raises TargetError when it would go astray."""
     field, scrolled = None, False
     if into:
-        root = _window(screen, into)
+        root, field, scrolled = _field_over_window(screen, into, opened)
+        root = root or _window(screen, into)
         if not root:
-            base = screen.keyboard() or (screen.front() if opened else 0)
-            shown_now = screen.visible()
-            places = [base] if base else [r for r, title in screen.windows() if title in shown_now][:4]
-
-            def named():
-                return [(r, item) for r in places
-                        for item in _unique(into, screen.controls(r)) if item.edit or item.kind == COMBO]
-            found = named()
-            if not found and sum(bool(screen.reveal(r, into)) for r in places if screen.is_web(r)) == 1:
-                found, scrolled = named(), True
+            found, scrolled = _named_fields(screen, into, _places(screen, opened))
             if len(found) != 1:
                 raise TargetError(f'Not typed: no single window or text field is named "{into[:60]}". Use the title exactly as '
                                   'shown in its title bar, or click the field first' + _titles(screen))
