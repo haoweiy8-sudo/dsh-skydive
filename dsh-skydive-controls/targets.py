@@ -883,6 +883,23 @@ def _field_over_window(screen, name, opened):
             return (*found[0], scrolled)
     return 0, None, False
 
+def field_elsewhere(screen, name, front):
+    """Another window in view that holds the only field with just this name, or 0. `front` does not have it.
+
+    The window in front may be a small one of another program, such as song words, while the form beside it is meant.
+    """
+    try:
+        if _window(screen, name) or _named_fields(screen, name, [front])[0]:
+            return 0
+    except TargetError:
+        return 0
+    shown_now = screen.visible()
+    places = [root for root, title in screen.windows() if title in shown_now and root != front and not screen.is_taskbar(root)]
+    found = [root for root in places for item in screen.controls(root)
+             if (item.edit or item.kind == COMBO) and norm(item.name) == norm(name)]
+    return found[0] if len(found) == 1 else 0
+
+
 def plan_typing(screen, text, into='', *, opened=False):
     """Choose the window and the way to deliver `text`; raises TargetError when it would go astray."""
     field, scrolled = None, False
