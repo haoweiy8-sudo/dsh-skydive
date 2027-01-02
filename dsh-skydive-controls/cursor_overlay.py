@@ -120,7 +120,7 @@ class CursorModel:
     def _glide_duration(distance):
         if distance < 0.5:
             return 0.0
-        return min(0.16, max(0.07, distance / 2500.0))
+        return min(0.08, max(0.04, distance / 5000.0))  # a click does not wait for this; slower, and it lags behind
 
     def move_to(self, x, y, at, *, duration=None):
         """Glide to a screen point; the first point of a task appears in place."""

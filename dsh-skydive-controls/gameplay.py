@@ -22,10 +22,12 @@ import time
 import xiangqi
 from xiangqi import BLACK, RED
 
-LOOK_S = .2  # between two looks at the board
+LOOK_S = .1  # between two looks at the board while nothing moves
+SOON_S = .03  # the same while something does
+PICK_S, SLOW_PICK_S = .03, .12  # from picking a piece up to putting it down; slower when the board did not react
 LANDS_S = 1.6  # a move shows up within this time
 TRIES = 4
-HANDS_OFF_S = 2.5  # the longest time to wait until the user's mouse rests
+HANDS_OFF_S = 2.5  # the longest time to wait for the user to let go of the mouse button
 STRANGE_S, LOST_S = 4.0, 180.0  # a board that cannot be read: tell the user; give up
 IDLE_S = 30 * 60
 REPEATS, QUIET_PLIES = 4, 120  # draws
@@ -165,6 +167,11 @@ class Window:
         self.bg.engine().click(*self.spot(x, y))
 
 
+def button_down():
+    """Whether the user holds a button of the real mouse. Presses of this program do not count, they never touch it."""
+    return any(ctypes.windll.user32.GetAsyncKeyState(key) & 0x8000 for key in (1, 2, 4))
+
+
 # --- one game ---------------------------------------------------------------------------------------
 
 def _unlike(a, b):
@@ -173,12 +180,13 @@ def _unlike(a, b):
 
 
 class Game:
-    """One game. `say` and `doing` tell the user, `check` raises when the task was stopped, `calm` waits for the user's mouse."""
+    """One game. `say` and `doing` tell the user, `check` raises when the task was stopped, `calm` waits until the user lets go of the mouse."""
 
-    def __init__(self, window, eye, board, move, mine, level='normal', *, say, doing, check, calm=None, press=None, player=None):
+    def __init__(self, window, eye, board, move, mine, level='normal', *, say, doing, check, calm=None, press=None, player=None, held=None):
         self.window, self.eye, self.mine = window, eye, mine
         self.say, self.doing, self.check, self.calm = say, doing, check, calm
         self.press = press or window.press
+        self.held = held or (lambda: False)  # whether the user is holding a mouse button, perhaps with a piece on it
         self.player = player or xiangqi.Player(level)
         self.history = [(xiangqi.parse(xiangqi.START), RED, None)]
         if move:
@@ -243,7 +251,7 @@ class Game:
         return seen
 
     def _way(self, seen):
-        """How this position came about: [] unchanged, [moves] played, a number of plies to go back, None unknown."""
+        """How this position came about: [] unchanged, [move] played, (move,) played instead of the last one, a number of plies to go back, None unknown."""
         if seen == self.board:
             return []
         move = xiangqi.between(self.board, seen)
@@ -252,6 +260,11 @@ class Game:
         for back in range(len(self.history) - 2, -1, -1):
             if self.history[back][0] == seen:
                 return back
+        if self.side == self.mine and len(self.history) > 1:  # the user has made another move than the one seen before
+            board, side, _ = self.history[-2]
+            move = xiangqi.between(board, seen)
+            if move and move in xiangqi.legal(board, side):
+                return (move,)
         return None
 
     def _push(self, move):
@@ -265,6 +278,9 @@ class Game:
         if isinstance(way, int):
             del self.history[way + 1:]
             self.say('重新开局。' if way == 0 else '好，悔棋，回到前面的局面。')
+        elif isinstance(way, tuple):
+            del self.history[-1]
+            self._push(way[0])
         else:
             self._push(way[0])
         return True
@@ -302,9 +318,12 @@ class Game:
         began = since = time.monotonic()
         told = False
         while True:
+            held = self.held()  # asked before the picture is taken, which may show a piece that is still on its way
             seen = await self.look()
             now = time.monotonic()
-            if seen is not None:
+            if held:  # a piece that is being dragged is not a move yet
+                since = now
+            elif seen is not None:
                 done = self._follow(seen)
                 if done:
                     return
@@ -317,7 +336,7 @@ class Game:
                 self.say('我看不懂现在的棋盘：可能被弹窗挡住、窗口最小化了，或者走了一步不合规则的棋。恢复以后我接着下。')
             if now - began > IDLE_S:
                 raise _Over('等了半小时没有走棋，这局先到这里。')
-            await asyncio.sleep(LOOK_S)
+            await asyncio.sleep(SOON_S if seen is None and self.shown is not None else LOOK_S)
 
     async def _move(self):
         began, board, side = time.monotonic(), self.board, self.side
@@ -342,14 +361,15 @@ class Game:
         self.doing(f'走 {name}')
         for tried in range(TRIES):
             for p in move if tried % 2 == 0 else move[1:]:  # the piece may have been picked up already
+                if p != move[0]:
+                    await asyncio.sleep(SLOW_PICK_S if tried else PICK_S)
                 await self._reach(self.eye.point(p))
                 await asyncio.to_thread(self.press, *self.eye.point(p))
-                await asyncio.sleep(.1)
             until = time.monotonic() + LANDS_S
             while time.monotonic() < until:
                 seen = await self.look()
                 if seen is None or seen == board:
-                    await asyncio.sleep(.06)
+                    await asyncio.sleep(SOON_S)
                     continue
                 if seen != wanted:
                     reply = xiangqi.between(wanted, seen)
@@ -385,7 +405,7 @@ class Game:
             if time.monotonic() > told:
                 told = until
                 self.say('轮到我走，但我现在看不清棋盘。恢复以后我接着下。')
-            await asyncio.sleep(.06)
+            await asyncio.sleep(SOON_S if time.monotonic() < until - LOST_S + STRANGE_S else LOOK_S)
         raise Trouble('一直看不清棋盘，这局先到这里')
 
     async def _reach(self, spot):
@@ -500,7 +520,7 @@ async def begin(screen, args, *, say, doing, check, calm=None, trace=None, opene
         if trace is not None:
             trace(*window.spot(x, y))
         window.press(x, y)
-    game = Game(window, eye, board, move, mine, level, say=say, doing=doing, check=check, calm=calm, press=press)
+    game = Game(window, eye, board, move, mine, level, say=say, doing=doing, check=check, calm=calm, press=press, held=button_down)
     say(('没有看到开局的棋盘，我打开了自己的棋盘。' if opened else '看到棋盘了。') + f'你执{"黑" if mine == RED else "红"}，'
         + ('我先走' if mine == RED and not move else '你先走' if not move else '我接着走' if mine == BLACK else '轮到你')
         + f'，难度「{LEVEL_NAMES[level]}」。想停就说「不下了」。')

@@ -129,13 +129,13 @@ def _off_lines():
 _FREE = _off_lines()
 
 
+def _fullness(pixels, grid, p):
+    """How much there is beside the lines of a point: little on an empty one, much on a piece."""
+    return _patch(pixels, grid, p, 25, .3)[_FREE].std(0).max()
+
+
 def busy(pixels, grid):
-    """For each point how much there is beside the lines: little on an empty one, much on a piece."""
-    out = np.zeros(POINTS)
-    for p in range(POINTS):
-        part = _patch(pixels, grid, p, 25, .3)[_FREE]
-        out[p] = part.std(0).max()
-    return out
+    return np.array([_fullness(pixels, grid, p) for p in range(POINTS)])
 
 
 def _flat(part):
@@ -158,19 +158,27 @@ class Eye:
         self.kinds = list(looks)
         self.known = np.stack([looks[k] for k in self.kinds])
         self.sure = np.ones(POINTS)
+        self.last = None  # the picture before, and what was read from it
 
     def point(self, p):
         """Place of a point of the position in the picture."""
         return self.grid.at(POINTS - 1 - p if self.flipped else p)
 
     def position(self, picture):
-        pixels = np.asarray(picture.convert('RGB')).astype(np.float32)
-        full, board = busy(pixels, self.grid), ['.'] * POINTS
-        self.sure = np.ones(POINTS)
+        """What stands on each point. A move changes few of them, so only points that look different are read again."""
+        pixels = np.asarray(picture.convert('RGB'))
         size = SIDE + 2 * SLACK
         reach = .34 * size / SIDE
-        for p in range(POINTS):
-            if full[p] < self.limit:
+        last, self.last = self.last, None
+        if last is not None and last[0].shape == pixels.shape:
+            board, self.sure = list(last[1]), last[2].copy()
+            again = [p for p in range(POINTS) if (part := self._around(p, reach, pixels)) and not np.array_equal(pixels[part], last[0][part])]
+        else:
+            board, self.sure, again = ['.'] * POINTS, np.ones(POINTS), range(POINTS)
+        for p in again:
+            at = POINTS - 1 - p if self.flipped else p
+            board[at], self.sure[p] = '.', 1
+            if _fullness(pixels, self.grid, p) < self.limit:
                 continue
             around = _patch(pixels, self.grid, p, size, reach)
             views = np.stack([_flat(around[i:i + SIDE, j:j + SIDE]) for i in range(0, 2 * SLACK + 1, 1) for j in range(0, 2 * SLACK + 1, 1)])
@@ -183,8 +191,17 @@ class Eye:
             best = order[0]
             self.sure[p] = worth[best] - worth[order[1]]
             if alike[best] >= .45:
-                board[POINTS - 1 - p if self.flipped else p] = self.kinds[best]
+                board[at] = self.kinds[best]
+        self.last = pixels, tuple(board), self.sure.copy()
         return board
+
+    def _around(self, p, reach, pixels):
+        """The part of the picture that `_patch` looks at for this point."""
+        x, y = self.grid.at(p)
+        wide, high = reach * self.grid.dx, reach * self.grid.dy
+        edge = lambda n, most: int(min(max(n, 0), most))
+        return (slice(edge(y - high, pixels.shape[0] - 2), edge(y + high, pixels.shape[0] - 2) + 2),
+                slice(edge(x - wide, pixels.shape[1] - 2), edge(x + wide, pixels.shape[1] - 2) + 2))
 
     def moved_to(self, grid):
         return Eye(grid, self.flipped, self.looks, self.colours, self.limit)

@@ -1099,10 +1099,10 @@ def background_executor(coord_space, apps=None, agent=None):
             """A whole board game with the user. It runs here, without the model; see gameplay.py."""
             brief = ActionCommand('game', cmd.args, work.short({'verb': 'game', **cmd.args}))
 
-            async def calm():  # the user has just moved a piece with this very mouse, so this wait is a short one
+            async def calm():  # a press here leaves the user's mouse alone, so it need not rest; only a drag must end first
                 until = time.monotonic() + gameplay.HANDS_OFF_S
-                while session.settings.yieldToUser and session.activity.poll() and time.monotonic() < until:
-                    await asyncio.sleep(.1)
+                while session.settings.yieldToUser and gameplay.button_down() and time.monotonic() < until:
+                    await asyncio.sleep(.03)
                 session.stale = False
 
             def trace(x, y):
