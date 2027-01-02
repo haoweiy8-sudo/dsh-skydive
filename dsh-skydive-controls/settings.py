@@ -51,7 +51,7 @@ def parse_hotkey(text):
 ACTION_SPEEDS = ('deliberate', 'balanced', 'fast')
 MODEL_SPEEDS = ('standard', 'fast')
 # Extra pause before each on-screen action, and how long the screen may settle afterwards.
-PACE = {'deliberate': (0.55, 500), 'balanced': (0.12, 220), 'fast': (0.0, 120)}
+PACE = {'deliberate': (0.55, 500), 'balanced': (0.03, 220), 'fast': (0.0, 120)}
 
 
 @dataclass(frozen=True)
