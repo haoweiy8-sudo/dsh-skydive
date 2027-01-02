@@ -116,6 +116,43 @@ class TypingTests(unittest.TestCase):
         screen = FakeScreen([button('标题', kind=EDIT)], root=1)
         self.assertEqual(plan_typing(screen, '你好', '标题').field.name, '标题')
 
+    def test_a_field_is_not_mistaken_for_a_window_with_its_name_in_the_title(self):
+        def form(*names): return [Control(name, '', EDIT, 100, 60 * k + 60) for k, name in enumerate(names)]
+
+        def desk(root=0, **pages):
+            """Windows by title, front to back, each with its own fields; the first field of window 1 was filled last."""
+            screen = FakeScreen(windows=tuple((k + 1, title) for k, title in enumerate(pages)), root=root)
+            inside = {k + 1: fields for k, fields in enumerate(pages.values())}
+            screen.web, screen.field, screen.controls = True, (1, 100, 60), lambda r: list(inside[r])
+            return screen
+
+        def goes(screen, into, **more):
+            plan = plan_typing(screen, '三楼', into, **more)
+            return plan.root, plan.field and plan.field.name
+        room = form('主题', '会议室')
+        for root in (0, 1):
+            self.assertEqual(goes(desk(root, 会议室预订=room), '会议室'), (1, '会议室'))
+            self.assertEqual(goes(desk(root, 会议室=room), '会议室'), (1, '会议室'))  # the page is called just the same
+            self.assertEqual(goes(desk(root, 会议室预订=room), '会议室预订'), (1, None))  # the window, by its title
+            self.assertEqual(goes(desk(root, 会议室预订=room), '预订'), (1, None))  # a part of the title, no such field
+        # The title of another window holds the name of a field of the window that is worked in, and the other way round.
+        self.assertEqual(goes(desk(1, 登记=room, 会议室说明=form('正文')), '会议室'), (1, '会议室'))
+        self.assertEqual(goes(desk(1, 表格=form('单元格'), 会议室预订=room), '会议室'), (2, '会议室'))
+        self.assertEqual(goes(desk(1, 登记=room, 会议室=form('正文')), '会议室'), (2, '正文'))  # a whole title counts first
+        # Two windows with the name in the title do not matter when a field is meant.
+        self.assertEqual(goes(desk(1, 会议室预订=room, 会议室说明=form('正文')), '会议室'), (1, '会议室'))
+        with self.assertRaisesRegex(TargetError, '2 text fields are named "会议室"'):
+            goes(desk(1, 会议室预订=form('主题', '会议室', '会议室')), '会议室')
+        # A developer's identifier or a longer name is not enough to pass over a window.
+        screen = desk(1, 会议室预订=[Control('主题', '会议室', EDIT, 100, 60), Control('会议室备注', '', EDIT, 100, 120)])
+        self.assertEqual(goes(screen, '会议室'), (1, None))
+        # Scrolled out of view, in a window whose title has the name.
+        screen = desk(1, 会议室预订=form('主题'))
+        seen = form('主题')
+        screen.controls = lambda r: list(seen)
+        screen.reveal = lambda r, name: name == '会议室' and not seen.append(Control('会议室', '', EDIT, 100, 400))
+        plan = plan_typing(screen, '三楼', '会议室')
+        self.assertEqual((plan.field.name, plan.scrolled), ('会议室', True))
     def test_single_key_presses_on_a_keypad(self):
         screen = FakeScreen(keypad(), keypad=True, root=1)
         self.assertEqual([k.name for k in plan_press(screen, ['enter']).keys], ['等号'])
